@@ -73,10 +73,17 @@ func TestQRFileUnsetWritesNothing(t *testing.T) {
 // with WHATSAPP_PAIR_PHONE_API=1, and never once paired.
 
 type fakePairTarget struct {
-	jid    string // empty while unpaired
-	code   string
-	err    error
-	phones []string
+	jid      string // empty while unpaired
+	code     string
+	err      error
+	phones   []string
+	unlinked int
+}
+
+func (f *fakePairTarget) unlink(_ context.Context) error {
+	f.unlinked++
+	f.jid = ""
+	return f.err
 }
 
 func (f *fakePairTarget) pairedJID() (string, bool) { return f.jid, f.jid != "" }
@@ -241,5 +248,32 @@ func TestPairPhoneNeedsTheListener(t *testing.T) {
 	t.Setenv("WHATSAPP_PAIR_PHONE_API", "1")
 	if _, err := pairingConfigFromEnv(); err == nil {
 		t.Fatalf("WHATSAPP_PAIR_PHONE_API=1 with no WHATSAPP_PAIR_API_PORT was accepted")
+	}
+}
+
+// POST /api/pair-unlink: the wipe for a wrong account. It logs the device out,
+// so the corporate phone no longer lists it.
+
+func TestPairUnlinkLogsOutAPairedBridge(t *testing.T) {
+	f := &fakePairTarget{jid: "5511900001234@s.whatsapp.net"}
+	rec := serve(pairingHandler(f, false), pairRequest(http.MethodPost, "/api/pair-unlink", ""))
+	if rec.Code != http.StatusOK || f.unlinked != 1 {
+		t.Fatalf("status = %d, unlinked %d times; want 200 and 1", rec.Code, f.unlinked)
+	}
+}
+
+func TestPairUnlinkOnUnpairedIsConflict(t *testing.T) {
+	f := &fakePairTarget{}
+	rec := serve(pairingHandler(f, false), pairRequest(http.MethodPost, "/api/pair-unlink", ""))
+	if rec.Code != http.StatusConflict || f.unlinked != 0 {
+		t.Fatalf("status = %d, unlinked %d; want 409 and 0", rec.Code, f.unlinked)
+	}
+}
+
+func TestPairUnlinkOnlyPost(t *testing.T) {
+	f := &fakePairTarget{jid: "5511900001234@s.whatsapp.net"}
+	rec := serve(pairingHandler(f, false), pairRequest(http.MethodGet, "/api/pair-unlink", ""))
+	if rec.Code != http.StatusMethodNotAllowed || f.unlinked != 0 {
+		t.Fatalf("status = %d, want 405 and no unlink", rec.Code)
 	}
 }

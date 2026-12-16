@@ -19,6 +19,10 @@ package main
 //                                returns it to the caller only. The code is
 //                                never logged. Refused (409) once paired.
 //
+// The listener also has POST /api/pair-unlink: it logs the paired device out
+// (whatsmeow Logout), so the phone no longer lists it. It is the first step of
+// a wipe when the wrong account was paired. 409 while unpaired.
+//
 // The listener uses the bridge's bearer token and loopback Host allow-list
 // (withAuth, auth.go), like every other /api/* route.
 
@@ -80,6 +84,8 @@ type pairTarget interface {
 	pairedJID() (jid string, ok bool)
 	// pairPhone asks WhatsApp for a phone-number pairing code.
 	pairPhone(ctx context.Context, phone string) (code string, err error)
+	// unlink logs the paired device out, so the phone no longer lists it.
+	unlink(ctx context.Context) error
 }
 
 // newPairingMux builds the pairing listener's routes, behind withAuth.
@@ -95,6 +101,25 @@ func newPairingMux(target pairTarget, port int, token string, phoneEnabled bool)
 		jid, paired := target.pairedJID()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"paired": paired, "jid": jid})
+	}))
+
+	mux.HandleFunc("/api/pair-unlink", withAuth(token, allowedHosts, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if _, paired := target.pairedJID(); !paired {
+			http.Error(w, "not paired", http.StatusConflict)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if err := target.unlink(ctx); err != nil {
+			http.Error(w, "unlink failed: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]bool{"unlinked": true})
 	}))
 
 	if !phoneEnabled {
@@ -184,6 +209,10 @@ func (t clientPairTarget) pairedJID() (string, bool) {
 		return "", false
 	}
 	return t.c.Store.ID.ToNonAD().String(), true
+}
+
+func (t clientPairTarget) unlink(ctx context.Context) error {
+	return t.c.Logout(ctx)
 }
 
 func (t clientPairTarget) pairPhone(ctx context.Context, phone string) (string, error) {
