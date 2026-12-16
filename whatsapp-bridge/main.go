@@ -1057,6 +1057,14 @@ func extractTextContent(msg *waProto.Message) string {
 			return t
 		}
 	}
+	// Shared contact cards carry no text field; without this branch the
+	// row has no content and no media type and the storage gates drop it.
+	if c := msg.GetContactMessage(); c != nil {
+		return contactCardContent(c)
+	}
+	if a := msg.GetContactsArrayMessage(); a != nil {
+		return contactsArrayContent(a)
+	}
 
 	return ""
 }
@@ -1693,6 +1701,13 @@ func extractMediaInfo(msg *waProto.Message, msgTimestamp time.Time, msgID string
 			stk.GetURL(), stk.GetMediaKey(), stk.GetFileSHA256(), stk.GetFileEncSHA256(), stk.GetFileLength()
 	}
 
+	// Contact cards are stored with media_type "contact" so a card with an
+	// empty name and vCard still passes the storage gates. There is nothing
+	// to download: the card lives in the content column.
+	if msg.GetContactMessage() != nil || msg.GetContactsArrayMessage() != nil {
+		return "contact", "", "", nil, nil, nil, 0
+	}
+
 	return "", "", "", nil, nil, nil, 0
 }
 
@@ -2145,6 +2160,10 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	// Check if this is a media message
 	if mediaType == "" {
 		return false, "", "", "", fmt.Errorf("not a media message")
+	}
+	// A contact card row carries the whole card in its content column.
+	if mediaType == "contact" {
+		return false, "", "", "", fmt.Errorf("contact card has no media to download; read the message content")
 	}
 
 	// Rebuild filename from (timestamp, messageID) — must match extractMediaInfo.
@@ -3414,15 +3433,10 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 
-				// Extract text content
-				var content string
-				if msg.Message.Message != nil {
-					if conv := msg.Message.Message.GetConversation(); conv != "" {
-						content = conv
-					} else if ext := msg.Message.Message.GetExtendedTextMessage(); ext != nil {
-						content = ext.GetText()
-					}
-				}
+				// Extract text content with the same function the live path
+				// uses, so every message kind the live gate stores (contact
+				// cards, captions, templates) is stored from history too.
+				content := extractTextContent(msg.Message.Message)
 
 				// Extract media info - pass message timestamp + ID for unique filenames
 				var mediaType, filename, url string
