@@ -2842,6 +2842,15 @@ func main() {
 	}
 	webhookAuthToken = bridgeToken
 
+	// VBM-010: pairing from a distance. Every flag is off by default; with
+	// none set, pairing below behaves exactly as before. See pairing.go.
+	pairCfg, pairErr := pairingConfigFromEnv()
+	if pairErr != nil {
+		logger.Errorf("%v", pairErr)
+		return
+	}
+	defer pairCfg.qr.remove()
+
 	// Print the one-time setup banner immediately, before attempting to
 	// connect/pair. loadOrCreateBridgeToken() already persisted the token to
 	// disk as soon as it generated one; if the banner instead waited until
@@ -3002,6 +3011,28 @@ func main() {
 	maxRetries := 3
 	var connErr error
 
+	// VBM-010: with a pairing flag set, the bridge waits for a remote person,
+	// so it keeps offering fresh QR codes instead of exiting after 3 rounds,
+	// the pairing listener comes up now (the REST API waits for pairing), and
+	// a signal before pairing still removes the QR file.
+	pairingDone := make(chan struct{})
+	earlySig := make(chan os.Signal, 1)
+	if pairCfg.enabled() {
+		maxRetries = math.MaxInt32
+		signal.Notify(earlySig, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			select {
+			case <-earlySig:
+				pairCfg.qr.remove()
+				os.Exit(0)
+			case <-pairingDone:
+			}
+		}()
+		if pairCfg.apiPort != 0 {
+			startPairingServer(clientPairTarget{client}, pairCfg, bridgeToken, logger)
+		}
+	}
+
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		logger.Infof("Connection attempt %d/%d...", attempt, maxRetries)
 
@@ -3010,6 +3041,9 @@ func main() {
 			// No ID stored, this is a new client, need to pair with phone
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
+			if pairCfg.qr.path != "" {
+				pairCfg.qr.remove() // a code from a closed socket is dead
+			}
 
 			qrChan, connErr := client.GetQRChannel(ctx)
 			if connErr != nil {
@@ -3035,6 +3069,9 @@ func main() {
 			qrCodeShown := false
 			for evt := range qrChan {
 				if evt.Event == "code" {
+					if err := pairCfg.qr.write(evt.Code); err != nil {
+						logger.Errorf("Failed to write WHATSAPP_QR_FILE: %v", err)
+					}
 					if !qrCodeShown {
 						fmt.Println("\nScan this QR code with your WhatsApp app:")
 						qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
@@ -3046,6 +3083,12 @@ func main() {
 					break
 				} else if evt.Event == "timeout" {
 					logger.Warnf("QR code timed out")
+					if pairCfg.enabled() {
+						// A remote person is waiting: open a new socket now,
+						// not after the rest of the 5-minute wait.
+						pairCfg.qr.remove()
+						cancel()
+					}
 					break
 				}
 			}
@@ -3081,6 +3124,11 @@ func main() {
 	}
 
 connectionSuccess:
+	if pairCfg.enabled() {
+		signal.Stop(earlySig)
+		close(pairingDone)
+		pairCfg.qr.remove()
+	}
 
 	// Wait a moment for connection to stabilize
 	time.Sleep(2 * time.Second)
