@@ -449,6 +449,9 @@ def send_audio_message(recipient: str, media_path: str) -> dict[str, Any]:
 def download_media(message_id: str, chat_jid: str) -> dict[str, Any]:
     """Download media from a WhatsApp message and get the local file path.
 
+    A contact card (media_type "contact") has no file: its name, numbers and vCard
+    are in the message content, and this call fails for it.
+
     Args:
         message_id: The ID of the message containing the media
         chat_jid: The JID of the chat containing the message

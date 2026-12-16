@@ -233,6 +233,8 @@ Send (or remove) an emoji reaction to a message.
 
 Inbound reactions received from others are stored automatically as messages with `media_type = "reaction"`. The `reaction_to_message_id` field in each reaction message indicates which message was reacted to.
 
+Shared contact cards (one card or several) are stored as messages with `media_type = "contact"`. The `content` holds the display name, one line per phone number (with `(waid N)` when WhatsApp sends it), a blank line, then the raw vCard. A contact row has nothing to download: `download_media` refuses it, and the card is read from the message content.
+
 When webhook forwarding is enabled, inbound reactions are also posted to `WEBHOOK_URL` as typed events. Reaction removals use an empty `content`/`reactionEmoji` and `reactionRemoved: true`.
 
 ```json
