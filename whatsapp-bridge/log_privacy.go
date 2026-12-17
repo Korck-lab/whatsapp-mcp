@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
@@ -24,7 +25,8 @@ import (
 //                           number or a LID only as a per-run tag
 //                           (redactID), also in an error and in whatsmeow's
 //                           own lines, whose DEBUG lines are dropped
-//                           (privateLogger).
+//                           (privateLogger); log a media upload with no
+//                           key, URL, path or hash (uploadLogLine).
 //                           Unset or 1: everything is logged as before.
 //   WHATSAPP_LOG_LEVEL      DEBUG (default), INFO, WARN or ERROR for the
 //                           client logger. An unknown value falls back to
@@ -245,4 +247,15 @@ func sendStatusLogLine(withContent, success bool, status string) string {
 		}
 	}
 	return fmt.Sprintf("← /api/send success=%v status=%q", success, status)
+}
+
+// uploadLogLine is the line logged when media is uploaded for a send. The
+// response holds the media key, which decrypts the file, the URL and direct
+// path with their tokens, and the file hashes: without content the line says
+// only that the upload happened. With content it is the line as before.
+func uploadLogLine(withContent bool, resp whatsmeow.UploadResponse) string {
+	if !withContent {
+		return "Media uploaded"
+	}
+	return strings.TrimSuffix(fmt.Sprintln("Media uploaded", resp), "\n")
 }

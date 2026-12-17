@@ -1400,7 +1400,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 			return false, fmt.Sprintf("Error uploading media: %v", err)
 		}
 
-		fmt.Println("Media uploaded", resp)
+		fmt.Println(uploadLogLine(logMessageContent, resp))
 
 		// Create the appropriate message type based on media type
 		switch mediaType {
