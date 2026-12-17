@@ -16,21 +16,28 @@ import (
 //                           client logger. An unknown value falls back to
 //                           DEBUG, and the bridge logs that it did.
 
-// logContentFromEnv reads WHATSAPP_LOG_CONTENT. Default on.
-func logContentFromEnv() bool {
-	return getEnvBool("WHATSAPP_LOG_CONTENT", true)
+// logContentFromEnv reads WHATSAPP_LOG_CONTENT. Default on. It returns a
+// warning to log when the value was not a known boolean, so a typo that keeps
+// the text in the log is seen.
+func logContentFromEnv() (on bool, warning string) {
+	raw := os.Getenv("WHATSAPP_LOG_CONTENT")
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "1", "true", "yes", "on", "0", "false", "no", "off":
+		return getEnvBool("WHATSAPP_LOG_CONTENT", true), ""
+	}
+	return true, fmt.Sprintf("WHATSAPP_LOG_CONTENT=%q is not 0 or 1; message text stays in the log", raw)
 }
 
 // logLevelFromEnv reads WHATSAPP_LOG_LEVEL. It returns the level, and a
 // warning to log when the value was not a known level.
-func logLevelFromEnv() (string, string) {
+func logLevelFromEnv() (level, warning string) {
 	raw := strings.TrimSpace(os.Getenv("WHATSAPP_LOG_LEVEL"))
 	if raw == "" {
 		return "DEBUG", ""
 	}
-	switch level := strings.ToUpper(raw); level {
+	switch upper := strings.ToUpper(raw); upper {
 	case "DEBUG", "INFO", "WARN", "ERROR":
-		return level, ""
+		return upper, ""
 	}
 	return "DEBUG", fmt.Sprintf("WHATSAPP_LOG_LEVEL=%q is not DEBUG, INFO, WARN or ERROR; using DEBUG", raw)
 }

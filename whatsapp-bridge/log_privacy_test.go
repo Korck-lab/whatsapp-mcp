@@ -19,15 +19,27 @@ const logTestSecret = "texto-que-nao-pode-ir-ao-journal"
 
 func TestLogContentDefaultsOn(t *testing.T) {
 	t.Setenv("WHATSAPP_LOG_CONTENT", "")
-	if !logContentFromEnv() {
-		t.Fatal("unset WHATSAPP_LOG_CONTENT must keep content in the log (production unchanged)")
+	if on, warning := logContentFromEnv(); !on || warning != "" {
+		t.Fatalf("unset WHATSAPP_LOG_CONTENT must keep content in the log (production unchanged), got %v %q", on, warning)
 	}
 }
 
 func TestLogContentZeroTurnsItOff(t *testing.T) {
 	t.Setenv("WHATSAPP_LOG_CONTENT", "0")
-	if logContentFromEnv() {
+	if on, _ := logContentFromEnv(); on {
 		t.Fatal("WHATSAPP_LOG_CONTENT=0 must turn content off")
+	}
+}
+
+// A typo must not put text back in the journal in silence.
+func TestLogContentUnknownValueIsReported(t *testing.T) {
+	t.Setenv("WHATSAPP_LOG_CONTENT", "O")
+	on, warning := logContentFromEnv()
+	if !on {
+		t.Fatal("an unknown value keeps the default, on")
+	}
+	if !strings.Contains(warning, `"O"`) {
+		t.Fatalf("an unknown value must be reported, got warning %q", warning)
 	}
 }
 
@@ -110,6 +122,11 @@ func TestHistoryContentLineIsSkippedWithoutContent(t *testing.T) {
 // the bridge passes a message's text itself, so WHATSAPP_LOG_CONTENT=0 cannot
 // hold it back. Text goes to the log only through the *LogLine helpers in
 // log_privacy.go.
+//
+// Limit: it reads the call text, not the data flow. It knows the names the
+// bridge gives a message's text (content, quotedContent, caption, text) and
+// the fmt, log and logger calls. Text under another name, or a call through
+// another logger, passes it.
 func TestNoLogCallPrintsMessageTextDirectly(t *testing.T) {
 	logCall := regexp.MustCompile(`\b(fmt\.Print(f|ln)?|log\.Print(f|ln)?|logger\.(Infof|Debugf|Warnf|Errorf))\(`)
 	textArg := regexp.MustCompile(`[(,]\s*(content|quotedContent|caption|text)\s*[,)]`)

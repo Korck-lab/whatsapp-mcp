@@ -44,7 +44,7 @@ var forwardSelfMessages = getEnvBool("FORWARD_SELF", true)
 
 // Whether a log line may carry a message's text. Defaults to true. Override
 // with env WHATSAPP_LOG_CONTENT=0 (see log_privacy.go).
-var logMessageContent = logContentFromEnv()
+var logMessageContent, logContentWarning = logContentFromEnv()
 
 // CLI flag: request a full history sync at pair time.
 // Only meaningful on a fresh pair (whatsapp.db deleted). See the usage block
@@ -2720,8 +2720,10 @@ func main() {
 	// Client logger level: WHATSAPP_LOG_LEVEL, DEBUG by default
 	logLevel, logLevelWarning := logLevelFromEnv()
 	logger := waLog.Stdout("Client", logLevel, true)
-	if logLevelWarning != "" {
-		logger.Warnf("%s", logLevelWarning)
+	for _, w := range []string{logLevelWarning, logContentWarning} {
+		if w != "" {
+			logger.Warnf("%s", w)
+		}
 	}
 	logger.Infof("Starting WhatsApp client (log level %s, message text in log: %v)...", logLevel, logMessageContent)
 
