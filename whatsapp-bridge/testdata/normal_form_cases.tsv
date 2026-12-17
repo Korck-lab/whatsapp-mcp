@@ -1,0 +1,17 @@
+# The one normal form of a number, shared by two tests:
+#   whatsapp-bridge customer_filter_test.go, TestNormalNumber_SharedCases (normalNumber)
+#   visie-brasil wa/personal/test_lists.py, NormalForm (lists.py writes "+<given>")
+# A line is <given>TAB<normal form>, digits only. Every number is invented:
+# area code 00 does not exist in Brazil, and 555-01xx is fictional.
+#
+# A Brazilian mobile number (55, area code, local part 6-9) gets its 9th digit.
+550087650003	5500987650003
+550067650005	5500967650005
+550097650006	5500997650006
+5500987650003	5500987650003
+# A landline (local part 2-5) and a number of another length keep their form.
+550032650004	550032650004
+5500932650004	5500932650004
+55005650007	55005650007
+# A number of another country keeps its form.
+15555550101	15555550101

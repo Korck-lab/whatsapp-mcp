@@ -927,3 +927,34 @@ func TestCustomerFilter_RemovedNumberStopsIntakeInARunningBridge(t *testing.T) {
 		t.Fatalf("listed again: %d messages, want 3", msgs)
 	}
 }
+
+// The one normal form, as shared cases: testdata/normal_form_cases.tsv is read
+// here and by the personal instance's command that writes the allow-list and
+// the ignore file (visie-brasil wa/personal/test_lists.py, at the commit it
+// pins). A change to normalNumber that is not made in both breaks one of the
+// two tests. Every number in the file is invented (area code 00, or a
+// fictional 555-01xx number).
+func TestNormalNumber_SharedCases(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "normal_form_cases.tsv"))
+	if err != nil {
+		t.Fatalf("shared cases: %v", err)
+	}
+	n := 0
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 2 {
+			t.Fatalf("shared cases line %d: want <given>TAB<normal form>", i+1)
+		}
+		if got := normalNumber(f[0]); got != f[1] {
+			t.Errorf("shared cases line %d: normalNumber = %q, want %q", i+1, got, f[1])
+		}
+		n++
+	}
+	if n < 5 {
+		t.Fatalf("shared cases: %d cases, want at least 5", n)
+	}
+}
