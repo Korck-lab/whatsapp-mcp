@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -66,7 +69,7 @@ func withCustomerFilter(t *testing.T, corporateDB string) *customerFilter {
 // so a test can start the filter twice over one state, as a restart does.
 func withCustomerFilterState(t *testing.T, corporateDB, dir string) *customerFilter {
 	t.Helper()
-	f, err := newCustomerFilter(corporateDB, filepath.Join(dir, "ignore.txt"), dir)
+	f, err := newCustomerFilter(corporateDB, filepath.Join(dir, "ignore.txt"), filepath.Join(dir, "allow.txt"), dir)
 	if err != nil {
 		t.Fatalf("newCustomerFilter: %v", err)
 	}
@@ -706,7 +709,7 @@ func TestCustomerFilterStateFailureIsReportedWithNoIdentifier(t *testing.T) {
 	}
 	f.loadedAt = time.Time{}
 	out := captureOutput(t, func(logger waLog.Logger) {
-		f.admitChat(cfStranger, types.EmptyJID)
+		f.admitChat(cfStranger, types.EmptyJID, "")
 		f.logDrops(logger, true)
 	})
 	if !strings.Contains(out, "could not save 1 dropped") {
@@ -729,7 +732,7 @@ func TestNewCorporateCustomerIsNotDroppedByAStaleSet(t *testing.T) {
 	f.mu.Lock()
 	f.loadedAt = time.Now().Add(-2 * corporateRecheck)
 	f.mu.Unlock()
-	if !f.admitChat(cfCustomer, types.EmptyJID) {
+	if !f.admitChat(cfCustomer, types.EmptyJID, "") {
 		t.Fatalf("a customer the corporate store holds now was dropped on a stale set")
 	}
 }
@@ -746,5 +749,181 @@ func TestCustomerFilter_DeviceStorePrivacyTokensOfCustomersOnly(t *testing.T) {
 		store.PrivacyToken{User: cfStranger}, store.PrivacyToken{User: cfGroup}, store.PrivacyToken{User: cfCustomer})
 	if len(rec.wrote) != 1 || rec.wrote[0] != cfCustomer {
 		t.Fatalf("device store got %d privacy tokens, want only the customer's", len(rec.wrote))
+	}
+}
+
+// writeList writes an allow or ignore list, as the project's commands do.
+func writeList(t *testing.T, path string, numbers ...string) {
+	t.Helper()
+	body := "# invented numbers\n"
+	for _, n := range numbers {
+		body += n + "\n"
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The owner's addendum: a direct chat whose number Fabrício names is kept,
+// though it has no corporate counterpart. A group is still dropped.
+func TestCustomerFilter_AllowListedNumberWithNoCorporateCounterpartIsKept(t *testing.T) {
+	f := withCustomerFilter(t, newCorporateStore(t, cfCustomer.String()))
+	ms := newTestMessageStore(t)
+	client := newTestClient(&mockLIDStore{})
+	writeList(t, f.allowFile, cfStranger.User, cfGroup.User)
+
+	handleMessage(client, ms, textEvent(cfStranger, cfStranger, "cf-allow-1"), testLogger())
+	handleMessage(client, ms, textEvent(cfGroup, cfStranger, "cf-allow-group"), testLogger())
+
+	got := storedChats(t, ms)
+	if len(got) != 1 || !got[cfStranger.String()] {
+		t.Fatalf("stored %d chats, want only the allow-listed one (kept: %v)", len(got), got[cfStranger.String()])
+	}
+}
+
+// "ignorar" wins over both ways in: the corporate counterpart and the
+// allow-list. Removing the mark lets intake resume from the next event, with
+// no back-fill of what came while it stood.
+func TestCustomerFilter_IgnoreWinsAndItsRemovalLetsIntakeResume(t *testing.T) {
+	f := withCustomerFilter(t, newCorporateStore(t, cfCustomer.String()))
+	ms := newTestMessageStore(t)
+	client := newTestClient(&mockLIDStore{})
+	writeList(t, f.allowFile, cfStranger.User)
+	writeList(t, f.ignoreFile, cfStranger.User, cfCustomer.User)
+
+	handleMessage(client, ms, textEvent(cfStranger, cfStranger, "cf-ign-allow-1"), testLogger())
+	handleMessage(client, ms, textEvent(cfCustomer, cfCustomer, "cf-ign-corp-1"), testLogger())
+	if chats, msgs := countRows(t, ms); chats != 0 || msgs != 0 {
+		t.Fatalf("an ignored chat reached the store: chats=%d messages=%d", chats, msgs)
+	}
+
+	writeList(t, f.ignoreFile) // both marks removed
+	handleMessage(client, ms, textEvent(cfStranger, cfStranger, "cf-ign-allow-2"), testLogger())
+	handleMessage(client, ms, textEvent(cfCustomer, cfCustomer, "cf-ign-corp-2"), testLogger())
+
+	if chats, msgs := countRows(t, ms); chats != 2 || msgs != 2 {
+		t.Fatalf("after the marks were removed: chats=%d messages=%d, want 2 and 2 (no back-fill)", chats, msgs)
+	}
+}
+
+// Only an exact number counts: a name, a part of a number or a number with
+// one digit more in the allow-list keeps nothing. The old form of a mobile
+// number (no 9th digit) is the same number.
+func TestCustomerFilter_AllowListCountsOnlyAnExactNumber(t *testing.T) {
+	f := withCustomerFilter(t, newCorporateStore(t))
+	ms := newTestMessageStore(t)
+	client := newTestClient(&mockLIDStore{})
+	writeList(t, f.allowFile, "Invented Name", cfStranger.User[:10], cfStranger.User+"1", "invented company", cfOldFormPhone.User)
+
+	handleMessage(client, ms, textEvent(cfStranger, cfStranger, "cf-exact-1"), testLogger())
+	newForm := types.JID{User: "5500987650003", Server: types.DefaultUserServer}
+	handleMessage(client, ms, textEvent(newForm, newForm, "cf-exact-2"), testLogger())
+
+	got := storedChats(t, ms)
+	if len(got) != 1 || !got[newForm.String()] {
+		t.Fatalf("stored %d chats, want only the exact number's (kept: %v)", len(got), got[newForm.String()])
+	}
+}
+
+// Note-to-self is never kept: the paired account's own chat is dropped,
+// though its number talks to the corporate one and even when it is listed.
+// By number, by its lid and in a history sync.
+func TestCustomerFilter_NoteToSelfIsNeverKept(t *testing.T) {
+	self := types.JID{User: "5500987650009", Server: types.DefaultUserServer}
+	selfLID := types.JID{User: "900000000000009", Server: types.HiddenUserServer}
+	f := withCustomerFilter(t, newCorporateStore(t, cfCustomer.String(), self.String()))
+	writeList(t, f.allowFile, self.User)
+	ms := newTestMessageStore(t)
+	client := newTestClientWithSelf(&mockLIDStore{pnByLID: map[types.JID]types.JID{selfLID: self}}, types.JID{User: self.User, Device: 3, Server: types.DefaultUserServer})
+	lid := selfLID
+	client.Store.LID = types.JID{User: lid.User, Device: 3, Server: types.HiddenUserServer}
+
+	note := textEvent(self, self, "cf-self-1")
+	note.Info.IsFromMe = true
+	handleMessage(client, ms, note, testLogger())
+	noteLID := textEvent(selfLID, selfLID, "cf-self-2")
+	noteLID.Info.IsFromMe = true
+	handleMessage(client, ms, noteLID, testLogger())
+	handleHistorySync(client, ms, &events.HistorySync{Data: &waProto.HistorySync{
+		SyncType:      waProto.HistorySync_INITIAL_BOOTSTRAP.Enum(),
+		Conversations: []*waProto.Conversation{historyConversation(self, "cf-h-self"), historyConversation(cfCustomer, "cf-h-cust")},
+	}}, testLogger())
+
+	got := storedChats(t, ms)
+	if len(got) != 1 || !got[cfCustomer.String()] {
+		t.Fatalf("stored %d chats, want only the customer's (self kept: %v)", len(got), got[self.String()])
+	}
+}
+
+// The device store follows the same rule: an allow-listed number's name is
+// written, also when the number was dropped before it was listed; the
+// account's own name and an ignored number's are not.
+func TestCustomerFilter_DeviceStoreFollowsAllowListIgnoreAndSelf(t *testing.T) {
+	self := types.JID{User: "5500987650009", Server: types.DefaultUserServer}
+	ignoredCustomer := types.JID{User: "5500987650006", Server: types.DefaultUserServer}
+	f := withCustomerFilter(t, newCorporateStore(t, self.String(), ignoredCustomer.String()))
+	handleMessage(newTestClient(&mockLIDStore{}), newTestMessageStore(t), textEvent(cfStranger, cfStranger, "cf-dev-before"), testLogger())
+	writeList(t, f.allowFile, cfStranger.User)
+	writeList(t, f.ignoreFile, ignoredCustomer.User)
+	inner := &recordingContacts{}
+	id := types.JID{User: self.User, Device: 3, Server: types.DefaultUserServer}
+	dev := &store.Device{ID: &id, Contacts: inner, LIDs: &mockLIDStore{}}
+	f.wrapDeviceStore(dev)
+
+	for _, u := range []types.JID{self, ignoredCustomer, cfStranger} {
+		_, _, _ = dev.Contacts.PutPushName(context.Background(), u, "invented")
+	}
+
+	if len(inner.wrote) != 1 || inner.wrote[0] != cfStranger {
+		t.Fatalf("device store got %d name writes, want 1, the allow-listed number's", len(inner.wrote))
+	}
+}
+
+// markRemoved does what the project's remove command does to the state dir:
+// it appends HMAC-SHA256(key, "pn:"+number) in hex to the dropped list.
+func markRemoved(t *testing.T, stateDir, number string) {
+	t.Helper()
+	key, err := os.ReadFile(filepath.Join(stateDir, "customer-filter.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("pn:" + number))
+	fh, err := os.OpenFile(filepath.Join(stateDir, "customer-filter.dropped"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fh.Close() }()
+	if _, err := fh.WriteString(hex.EncodeToString(m.Sum(nil)) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Fabrício removes a listed number: the command takes it off the allow-list
+// and marks it dropped. A running bridge stops its intake from the next
+// event, also when the number has a corporate counterpart. Listing it again
+// keeps it again, from that moment.
+func TestCustomerFilter_RemovedNumberStopsIntakeInARunningBridge(t *testing.T) {
+	state := t.TempDir()
+	f := withCustomerFilterState(t, newCorporateStore(t, cfCustomer.String()), state)
+	ms := newTestMessageStore(t)
+	client := newTestClient(&mockLIDStore{})
+	writeList(t, f.allowFile, cfCustomer.User, cfStranger.User)
+	handleMessage(client, ms, textEvent(cfCustomer, cfCustomer, "cf-rm-1"), testLogger())
+	handleMessage(client, ms, textEvent(cfStranger, cfStranger, "cf-rm-2"), testLogger())
+
+	writeList(t, f.allowFile)
+	markRemoved(t, state, cfCustomer.User)
+	markRemoved(t, state, cfStranger.User)
+	handleMessage(client, ms, textEvent(cfCustomer, cfCustomer, "cf-rm-3"), testLogger())
+	handleMessage(client, ms, textEvent(cfStranger, cfStranger, "cf-rm-4"), testLogger())
+	if _, msgs := countRows(t, ms); msgs != 2 {
+		t.Fatalf("after removal: %d messages, want the 2 from before", msgs)
+	}
+
+	writeList(t, f.allowFile, cfStranger.User)
+	handleMessage(client, ms, textEvent(cfStranger, cfStranger, "cf-rm-5"), testLogger())
+	if _, msgs := countRows(t, ms); msgs != 3 {
+		t.Fatalf("listed again: %d messages, want 3", msgs)
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -88,25 +89,34 @@ func loadOrCreateBridgeToken() (token string, freshlyGenerated bool, err error) 
 }
 
 // printTokenBanner prints a high-visibility startup message when a fresh
-// token has been written. This is the user's only chance to copy the token
-// without having to cat the file, so it's intentionally noisy.
+// token has been written. With WHATSAPP_LOG_CONTENT=0 it names the file and
+// not the token: stdout is the journal, and the token stays in its 0600 file
+// (visie-brasil issue #4).
 func printTokenBanner(token string, port int) {
-	fmt.Println()
-	fmt.Println("════════════════════════════════════════════════════════════════════")
-	fmt.Println("  WHATSAPP BRIDGE AUTH TOKEN — first-time setup")
-	fmt.Println("════════════════════════════════════════════════════════════════════")
-	fmt.Printf("  Token:          %s\n", token)
-	fmt.Printf("  Stored at:      %s (mode 0600)\n", tokenFilePath)
-	fmt.Printf("  Bridge URL:     http://127.0.0.1:%d/api\n", port)
-	fmt.Println()
-	fmt.Println("  The MCP server must send this token on every request:")
-	fmt.Println("    Authorization: Bearer <token>")
-	fmt.Println()
-	fmt.Println("  Configure the whatsapp-mcp-server with one of:")
-	fmt.Println("    export WHATSAPP_BRIDGE_TOKEN=<token>")
-	fmt.Printf("    (or let it read %s automatically)\n", tokenFilePath)
-	fmt.Println("════════════════════════════════════════════════════════════════════")
-	fmt.Println()
+	writeTokenBanner(os.Stdout, token, port, logMessageContent)
+}
+
+func writeTokenBanner(w io.Writer, token string, port int, showToken bool) {
+	shown := token
+	if !showToken {
+		shown = "(not printed: WHATSAPP_LOG_CONTENT=0; read the file below)"
+	}
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, "════════════════════════════════════════════════════════════════════")
+	_, _ = fmt.Fprintln(w, "  WHATSAPP BRIDGE AUTH TOKEN — first-time setup")
+	_, _ = fmt.Fprintln(w, "════════════════════════════════════════════════════════════════════")
+	_, _ = fmt.Fprintf(w, "  Token:          %s\n", shown)
+	_, _ = fmt.Fprintf(w, "  Stored at:      %s (mode 0600)\n", tokenFilePath)
+	_, _ = fmt.Fprintf(w, "  Bridge URL:     http://127.0.0.1:%d/api\n", port)
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, "  The MCP server must send this token on every request:")
+	_, _ = fmt.Fprintln(w, "    Authorization: Bearer <token>")
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, "  Configure the whatsapp-mcp-server with one of:")
+	_, _ = fmt.Fprintln(w, "    export WHATSAPP_BRIDGE_TOKEN=<token>")
+	_, _ = fmt.Fprintf(w, "    (or let it read %s automatically)\n", tokenFilePath)
+	_, _ = fmt.Fprintln(w, "════════════════════════════════════════════════════════════════════")
+	_, _ = fmt.Fprintln(w)
 }
 
 // withAuth wraps an http.HandlerFunc with bearer-token + Host validation.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"mime"
@@ -3136,9 +3137,7 @@ func main() {
 						logger.Errorf("Failed to write WHATSAPP_QR_FILE: %v", err)
 					}
 					if !qrCodeShown {
-						fmt.Println("\nScan this QR code with your WhatsApp app:")
-						qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
-						fmt.Println("\nWaiting for QR code scan...")
+						writePairingQR(os.Stdout, evt.Code, logMessageContent)
 						qrCodeShown = true
 					}
 				} else if evt.Event == "success" {
@@ -3852,4 +3851,17 @@ var userInfoLID = func(ctx context.Context, client *whatsmeow.Client, pn types.J
 		return types.JID{}, err
 	}
 	return info[pn].LID, nil
+}
+
+// writePairingQR draws the pairing QR on w (stdout, so the journal). With
+// WHATSAPP_LOG_CONTENT=0 it draws nothing and says so: the code is a key to
+// the account, and it reaches only WHATSAPP_QR_FILE (visie-brasil issue #4).
+func writePairingQR(w io.Writer, code string, draw bool) {
+	if !draw {
+		_, _ = fmt.Fprintln(w, "Pairing QR not printed (WHATSAPP_LOG_CONTENT=0); it is in WHATSAPP_QR_FILE when set. Waiting for the scan...")
+		return
+	}
+	_, _ = fmt.Fprintln(w, "\nScan this QR code with your WhatsApp app:")
+	qrterminal.GenerateHalfBlock(code, qrterminal.L, w)
+	_, _ = fmt.Fprintln(w, "\nWaiting for QR code scan...")
 }

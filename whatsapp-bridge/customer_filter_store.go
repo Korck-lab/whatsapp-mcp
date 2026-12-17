@@ -36,13 +36,14 @@ func (f *customerFilter) wrapDeviceStore(dev *store.Device) {
 }
 
 // admitUser says whether data keyed by one user (or chat) may be written. It
-// applies the chat rule, but it never marks a chat dropped and never counts:
-// a name can arrive before the lid of a customer resolves.
+// applies the chat rule (admitLocked), but it never marks a chat dropped and
+// never counts: a name can arrive before the lid of a customer resolves.
 func (f *customerFilter) admitUser(dev *store.Device, user types.JID) bool {
 	if f == nil {
 		return true
 	}
 	user = user.ToNonAD()
+	lid := ""
 	if user.Server == types.HiddenUserServer {
 		if dev == nil || dev.LIDs == nil {
 			return false
@@ -51,28 +52,29 @@ func (f *customerFilter) admitUser(dev *store.Device, user types.JID) bool {
 		if err != nil || pn.IsEmpty() {
 			return false
 		}
-		if f.isDropped("lid:" + user.User) {
-			return false
-		}
+		lid = user.User
 		user = pn.ToNonAD()
 	}
 	if user.Server != types.DefaultUserServer {
 		return false
 	}
 	n := normalNumber(user.User)
-	if n == "" {
+	if n == "" || n == deviceNumber(dev) {
 		return false
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refresh()
-	return !f.dropped[f.digest("pn:"+n)] && f.corporate[n] && !f.ignored[n]
-}
-
-func (f *customerFilter) isDropped(k string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.dropped[f.digest(k)]
+	if f.ignored[n] {
+		return false
+	}
+	if f.allowed[n] {
+		return true
+	}
+	if lid != "" && f.dropped[f.digest("lid:"+lid)] {
+		return false
+	}
+	return !f.dropped[f.digest("pn:"+n)] && f.corporate[n]
 }
 
 type filteredContacts struct {

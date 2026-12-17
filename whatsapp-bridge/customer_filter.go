@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
@@ -33,12 +34,15 @@ var activeCustomerFilter *customerFilter
 type customerFilter struct {
 	corporateDB string
 	ignoreFile  string // Fabrício's "ignorar" marks: one number per line
+	allowFile   string // the numbers Fabrício names: one number per line
 
 	mu          sync.Mutex
 	corporate   map[string]bool // normal-form numbers
 	loadedAt    time.Time
 	ignored     map[string]bool // normal-form numbers
 	ignoreStamp string          // size and mtime of the ignore file as read
+	allowed     map[string]bool // normal-form numbers
+	allowStamp  string          // size and mtime of the allow-list as read
 
 	// A chat dropped once is not kept later, also after a restart. The list
 	// holds keyed digests (HMAC-SHA256 under a random key in the same
@@ -47,6 +51,9 @@ type customerFilter struct {
 	stateDir string
 	key      []byte
 	dropped  map[string]bool // hex digests
+	// size and mtime of the dropped list as last read: the project's remove
+	// command appends to it while the bridge runs.
+	droppedStamp string
 
 	// Nothing is dropped silently: the log holds a count of dropped events,
 	// with no identifier, at most once a minute and after each history sync.
@@ -54,7 +61,7 @@ type customerFilter struct {
 	totalDrops   int
 	lastDropLine time.Time
 	saveFailures int // dropped digests the state dir did not take
-	readFailures int // reads of the corporate store or ignore file that failed
+	readFailures int // reads of the corporate store, a list or the dropped list that failed
 }
 
 const dropLineEvery = time.Minute
@@ -72,15 +79,15 @@ const corporateRefresh = 30 * time.Second
 // corporate set is read again when it is older than this.
 const corporateRecheck = 2 * time.Second
 
-func newCustomerFilter(corporateDB, ignoreFile, stateDir string) (*customerFilter, error) {
-	f := &customerFilter{corporateDB: corporateDB, ignoreFile: ignoreFile, stateDir: stateDir}
+func newCustomerFilter(corporateDB, ignoreFile, allowFile, stateDir string) (*customerFilter, error) {
+	f := &customerFilter{corporateDB: corporateDB, ignoreFile: ignoreFile, allowFile: allowFile, stateDir: stateDir}
 	if err := f.loadDropped(); err != nil {
 		return nil, err
 	}
 	if err := f.reloadCorporate(); err != nil {
 		return nil, err
 	}
-	if err := f.reloadIgnored(); err != nil {
+	if err := f.reloadLists(); err != nil {
 		return nil, err
 	}
 	return f, nil
@@ -96,29 +103,78 @@ func (f *customerFilter) refresh() {
 			f.readFailures++
 		}
 	}
-	if err := f.reloadIgnored(); err != nil {
+	if err := f.reloadLists(); err != nil {
+		f.readFailures++
+	}
+	if err := f.mergeDropped(); err != nil {
 		f.readFailures++
 	}
 }
 
-// reloadIgnored reads the ignore file when its size or mtime changed. A
-// missing file is an empty list. Lines are numbers; '#' starts a comment.
-func (f *customerFilter) reloadIgnored() error {
-	st, err := os.Stat(f.ignoreFile)
+// mergeDropped adds to the dropped set what another process appended to the
+// dropped list (a number Fabrício removed from the allow-list) since the last
+// read. Nothing leaves the set.
+func (f *customerFilter) mergeDropped() error {
+	path := filepath.Join(f.stateDir, droppedFileName)
+	st, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		f.ignored, f.ignoreStamp = map[string]bool{}, ""
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("customer filter: read ignore file: %w", err)
+		return err
 	}
 	stamp := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
-	if f.ignored != nil && stamp == f.ignoreStamp {
+	if stamp == f.droppedStamp {
 		return nil
 	}
-	data, err := os.ReadFile(f.ignoreFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Fields(string(data)) {
+		f.dropped[line] = true
+	}
+	f.droppedStamp = stamp
+	return nil
+}
+
+// reloadLists reads the ignore file and the allow-list when they changed.
+func (f *customerFilter) reloadLists() error {
+	ignored, istamp, err := readNumberList(f.ignoreFile, f.ignored, f.ignoreStamp)
 	if err != nil {
 		return fmt.Errorf("customer filter: read ignore file: %w", err)
+	}
+	f.ignored, f.ignoreStamp = ignored, istamp
+	allowed, astamp, err := readNumberList(f.allowFile, f.allowed, f.allowStamp)
+	if err != nil {
+		return fmt.Errorf("customer filter: read allow-list: %w", err)
+	}
+	f.allowed, f.allowStamp = allowed, astamp
+	return nil
+}
+
+// readNumberList reads a list of numbers when its size or mtime is not stamp;
+// otherwise it gives prev back. A missing file is an empty list. Lines are
+// numbers in any form normalNumber takes ('+', a JID suffix); '#' starts a
+// comment. A line that is not a number counts for nothing.
+func readNumberList(path string, prev map[string]bool, stamp string) (map[string]bool, string, error) {
+	if path == "" {
+		return map[string]bool{}, "", nil
+	}
+	st, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]bool{}, "", nil
+	}
+	if err != nil {
+		return prev, stamp, err
+	}
+	now := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
+	if prev != nil && now == stamp {
+		return prev, stamp, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return prev, stamp, err
 	}
 	set := map[string]bool{}
 	for _, line := range strings.Split(string(data), "\n") {
@@ -131,8 +187,7 @@ func (f *customerFilter) reloadIgnored() error {
 			set[n] = true
 		}
 	}
-	f.ignored, f.ignoreStamp = set, stamp
-	return nil
+	return set, now, nil
 }
 
 // reloadCorporate reads the corporate store's direct chats, read only.
@@ -193,15 +248,16 @@ func numberPart(user string) string {
 }
 
 // admitChat says whether a chat may be written. chat is the chat as resolved
-// to a phone JID when it could be; lid is the lid it came as, or empty. A
-// filter that is off (nil) admits everything.
-func (f *customerFilter) admitChat(chat, lid types.JID) bool {
+// to a phone JID when it could be; lid is the lid it came as, or empty; self
+// is the paired account's own number in normal form, or empty. A filter that
+// is off (nil) admits everything.
+func (f *customerFilter) admitChat(chat, lid types.JID, self string) bool {
 	if f == nil {
 		return true
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.admitLocked(chat, lid) {
+	if f.admitLocked(chat, lid, self) {
 		return true
 	}
 	f.pendingDrops++
@@ -236,11 +292,16 @@ func (f *customerFilter) logDrops(logger waLog.Logger, force bool) {
 		logger.Errorf("customer filter: could not save %d dropped chats to the state dir; they stay dropped until a restart", saves)
 	}
 	if reads > 0 {
-		logger.Errorf("customer filter: could not read the corporate store or the ignore file %d times; the last good read is kept", reads)
+		logger.Errorf("customer filter: could not read the corporate store, a list or the dropped list %d times; the last good read is kept", reads)
 	}
 }
 
-func (f *customerFilter) admitLocked(chat, lid types.JID) bool {
+// admitLocked is the rule, in order: a group or an unresolved lid is dropped;
+// the account's own chat (note-to-self) is dropped; an "ignorar" mark drops;
+// a number on the allow-list is kept; a chat dropped before stays dropped; a
+// number with a corporate counterpart is kept; anything else is dropped, and
+// remembered.
+func (f *customerFilter) admitLocked(chat, lid types.JID, self string) bool {
 	if chat.Server == types.HiddenUserServer {
 		// Unresolved: dropped, and remembered by its lid.
 		f.drop("lid:" + chat.User)
@@ -250,8 +311,19 @@ func (f *customerFilter) admitLocked(chat, lid types.JID) bool {
 		return false // a group, a broadcast, a newsletter: never kept
 	}
 	n := normalNumber(chat.User)
-	if n == "" {
+	if n == "" || n == self {
 		return false
+	}
+	f.refresh()
+	if f.ignored[n] {
+		// "ignorar" wins, and is not remembered as a drop: removing the mark
+		// lets intake resume.
+		return false
+	}
+	if f.allowed[n] {
+		// A number Fabrício names is kept from the moment it is listed,
+		// also when it was dropped before.
+		return true
 	}
 	if f.dropped[f.digest("pn:"+n)] {
 		return false
@@ -262,13 +334,12 @@ func (f *customerFilter) admitLocked(chat, lid types.JID) bool {
 		f.drop("pn:" + n)
 		return false
 	}
-	f.refresh()
 	if !f.corporate[n] && time.Since(f.loadedAt) > corporateRecheck {
 		if err := f.reloadCorporate(); err != nil {
 			f.readFailures++
 		}
 	}
-	if !f.corporate[n] || f.ignored[n] {
+	if !f.corporate[n] {
 		f.drop("pn:" + n)
 		return false
 	}
@@ -345,7 +416,7 @@ func (f *customerFilter) admitMessage(client *whatsmeow.Client, info types.Messa
 	if info.IsFromMe {
 		alt = info.RecipientAlt
 	}
-	return f.admitChat(silentPhoneJID(client, info.Chat, alt), lidOf(info.Chat))
+	return f.admitChat(silentPhoneJID(client, info.Chat, alt), lidOf(info.Chat), selfNumber(client))
 }
 
 // admitHistoryChat gates one history-sync conversation. A JID that did not
@@ -358,7 +429,7 @@ func (f *customerFilter) admitHistoryChat(client *whatsmeow.Client, chat types.J
 	if parseErr != nil {
 		return false
 	}
-	return f.admitChat(silentPhoneJID(client, chat, types.EmptyJID), lidOf(chat))
+	return f.admitChat(silentPhoneJID(client, chat, types.EmptyJID), lidOf(chat), selfNumber(client))
 }
 
 // admitCall gates a call by its chat: a group call is dropped, and a direct
@@ -368,14 +439,30 @@ func (f *customerFilter) admitCall(client *whatsmeow.Client, meta types.BasicCal
 		return true
 	}
 	if isGroup || !meta.GroupJID.IsEmpty() {
-		return f.admitChat(types.NewJID("", types.GroupServer), types.EmptyJID) // dropped, and counted
+		return f.admitChat(types.NewJID("", types.GroupServer), types.EmptyJID, "") // dropped, and counted
 	}
 	caller := meta.CallCreator
 	if caller.IsEmpty() {
 		caller = meta.From
 	}
 	caller = caller.ToNonAD()
-	return f.admitChat(silentPhoneJID(client, caller, types.EmptyJID), lidOf(caller))
+	return f.admitChat(silentPhoneJID(client, caller, types.EmptyJID), lidOf(caller), selfNumber(client))
+}
+
+// selfNumber is the paired account's own number in normal form, or empty
+// before pairing.
+func selfNumber(client *whatsmeow.Client) string {
+	if client == nil {
+		return ""
+	}
+	return deviceNumber(client.Store)
+}
+
+func deviceNumber(dev *store.Device) string {
+	if dev == nil || dev.ID == nil {
+		return ""
+	}
+	return normalNumber(dev.ID.User)
 }
 
 // silentPhoneJID resolves a lid chat to its phone JID, as resolveLIDChat
@@ -409,6 +496,7 @@ func lidOf(chat types.JID) types.JID {
 //	WHATSAPP_CUSTOMER_FILTER=1                 turn the filter on (unset or 0: off)
 //	WHATSAPP_CUSTOMER_FILTER_CORPORATE_DB      the corporate messages.db, read only; required
 //	WHATSAPP_CUSTOMER_FILTER_IGNORE_FILE       "ignorar" marks (default store/customer-filter.ignore)
+//	WHATSAPP_CUSTOMER_FILTER_ALLOW_FILE        numbers Fabrício names (default store/customer-filter.allow)
 //	WHATSAPP_CUSTOMER_FILTER_STATE_DIR         key and dropped list (default store)
 //
 // On, it fails closed: an unknown value, or a corporate store that is missing
@@ -431,7 +519,8 @@ func customerFilterFromEnv() (*customerFilter, error) {
 	}
 	stateDir := envOr("WHATSAPP_CUSTOMER_FILTER_STATE_DIR", "store")
 	ignore := envOr("WHATSAPP_CUSTOMER_FILTER_IGNORE_FILE", filepath.Join(stateDir, "customer-filter.ignore"))
-	return newCustomerFilter(db, ignore, stateDir)
+	allow := envOr("WHATSAPP_CUSTOMER_FILTER_ALLOW_FILE", filepath.Join(stateDir, "customer-filter.allow"))
+	return newCustomerFilter(db, ignore, allow, stateDir)
 }
 
 func envOr(key, def string) string {
