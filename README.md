@@ -389,6 +389,8 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WEBHOOK_URL`          | `http://localhost:8769/whatsapp/webhook` | Webhook for incoming messages                |
 | `WEBHOOK_ENABLED`      | `true`                                   | Set to `false` to disable outbound webhooks  |
 | `FORWARD_SELF`         | `true`                                   | Forward messages sent by self                |
+| `WHATSAPP_LOG_CONTENT` | `1`                                      | Set to `0` to log a message by its id, chat and time only, never its text (bridge stdout) |
+| `WHATSAPP_LOG_LEVEL`   | `DEBUG`                                  | Bridge client log level: `DEBUG`, `INFO`, `WARN` or `ERROR`; an unknown value falls back to `DEBUG` with a warning |
 | `WHATSAPP_DB_PATH`     | `../whatsapp-bridge/store/messages.db`   | Path to SQLite database                      |
 | `WHATSMEOW_DB_PATH`    | `../whatsapp-bridge/store/whatsapp.db`   | whatsmeow DB used for LID ↔ phone resolution |
 | `WHATSAPP_API_URL`     | `http://localhost:8080/api`              | Go bridge REST API URL                       |

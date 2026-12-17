@@ -42,6 +42,10 @@ import (
 // Defaults to true. Override with env FORWARD_SELF=false.
 var forwardSelfMessages = getEnvBool("FORWARD_SELF", true)
 
+// Whether a log line may carry a message's text. Defaults to true. Override
+// with env WHATSAPP_LOG_CONTENT=0 (see log_privacy.go).
+var logMessageContent = logContentFromEnv()
+
 // CLI flag: request a full history sync at pair time.
 // Only meaningful on a fresh pair (whatsapp.db deleted). See the usage block
 // near NewClient for the full rationale and caveats.
@@ -2031,11 +2035,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 			direction = "→"
 		}
 
-		// Log based on message type
-		if mediaType != "" {
-			fmt.Printf("[%s] %s %s: [%s: %s] %s\n", timestamp, direction, sender, mediaType, filename, content)
-		} else if content != "" {
-			fmt.Printf("[%s] %s %s: %s\n", timestamp, direction, sender, content)
+		// Log based on message type; WHATSAPP_LOG_CONTENT=0 leaves the text out
+		if line := receivedMessageLogLine(logMessageContent, timestamp, direction, msg.Info.ID, sender, chatJID, mediaType, filename, content); line != "" {
+			fmt.Println(line)
 		}
 	}
 }
@@ -2715,9 +2717,13 @@ func webhookStartupMessage(forwardSelf bool) string {
 func main() {
 	flag.Parse()
 
-	// Set up logger with DEBUG level for more detailed logging
-	logger := waLog.Stdout("Client", "DEBUG", true)
-	logger.Infof("Starting WhatsApp client...")
+	// Client logger level: WHATSAPP_LOG_LEVEL, DEBUG by default
+	logLevel, logLevelWarning := logLevelFromEnv()
+	logger := waLog.Stdout("Client", logLevel, true)
+	if logLevelWarning != "" {
+		logger.Warnf("%s", logLevelWarning)
+	}
+	logger.Infof("Starting WhatsApp client (log level %s, message text in log: %v)...", logLevel, logMessageContent)
 
 	logger.Infof("%s", webhookStartupMessage(forwardSelfMessages))
 
@@ -3486,8 +3492,10 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength = extractMediaInfo(msg.Message.Message, timestamp, histMsgID)
 				}
 
-				// Log the message content for debugging
-				logger.Infof("Message content: %v, Media Type: %v", content, mediaType)
+				// Log the message content for debugging; skipped with WHATSAPP_LOG_CONTENT=0
+				if line := historyContentLogLine(logMessageContent, content, mediaType); line != "" {
+					logger.Infof("%s", line)
+				}
 
 				// Skip messages with no content and no media
 				if content == "" && mediaType == "" {
@@ -3558,14 +3566,8 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					logger.Warnf("Failed to store history message: %v", err)
 				} else {
 					syncedCount++
-					// Log successful message storage
-					if mediaType != "" {
-						logger.Infof("Stored message: [%s] %s -> %s: [%s: %s] %s",
-							msgTimestamp.Format("2006-01-02 15:04:05"), sender, chatJID, mediaType, filename, content)
-					} else {
-						logger.Infof("Stored message: [%s] %s -> %s: %s",
-							msgTimestamp.Format("2006-01-02 15:04:05"), sender, chatJID, content)
-					}
+					// Log successful message storage; WHATSAPP_LOG_CONTENT=0 leaves the text out
+					logger.Infof("%s", storedMessageLogLine(logMessageContent, msgTimestamp, msgID, sender, chatJID, mediaType, filename, content))
 				}
 			}
 		}
