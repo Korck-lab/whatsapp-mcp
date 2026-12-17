@@ -1850,7 +1850,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	if !msg.Info.IsFromMe && msg.Info.Chat.Server != "g.us" && strings.TrimSpace(msg.Info.PushName) != "" {
 		pushName := strings.TrimSpace(msg.Info.PushName)
 		if name == "" || name == msg.Info.Chat.User {
-			logger.Infof("Updating chat name from PushName for %s: %s -> %s", chatJID, name, pushName)
+			if line := nameLogLine(logMessageContent, "Updating chat name from PushName for %s: %s -> %s", chatJID, name, pushName); line != "" {
+				logger.Infof("%s", line)
+			}
 			name = pushName
 		}
 	}
@@ -2791,9 +2793,9 @@ func main() {
 	// change it, re-pair. The platform icon (DeviceProps.PlatformType) is left
 	// at whatsmeow's default on purpose: this is a labelling convenience, not a
 	// way to impersonate an official WhatsApp client.
-	if name := resolveDeviceName(); name != "" {
-		store.DeviceProps.Os = proto.String(name)
-		logger.Infof("Linked-device name set to %q (WHATSAPP_DEVICE_NAME)", name)
+	if deviceName := resolveDeviceName(); deviceName != "" {
+		store.DeviceProps.Os = proto.String(deviceName)
+		logger.Infof("Linked-device name set to %q (WHATSAPP_DEVICE_NAME)", deviceName)
 	}
 
 	// Create client instance
@@ -3227,7 +3229,9 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 	err := messageStore.db.QueryRow("SELECT name FROM chats WHERE jid = ?", chatJID).Scan(&existingName)
 	if err == nil && existingName != "" {
 		// Chat exists with a name, use that
-		logger.Infof("Using existing chat name for %s: %s", chatJID, existingName)
+		if line := nameLogLine(logMessageContent, "Using existing chat name for %s: %s", chatJID, existingName); line != "" {
+			logger.Infof("%s", line)
+		}
 		return existingName
 	}
 
@@ -3280,7 +3284,9 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 			}
 		}
 
-		logger.Infof("Using group name: %s", name)
+		if line := nameLogLine(logMessageContent, "Using group name: %s", name); line != "" {
+			logger.Infof("%s", line)
+		}
 	} else {
 		// This is an individual contact
 		logger.Infof("Getting name for contact: %s", chatJID)
@@ -3301,7 +3307,9 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 			}
 		}
 
-		logger.Infof("Using contact name: %s", name)
+		if line := nameLogLine(logMessageContent, "Using contact name: %s", name); line != "" {
+			logger.Infof("%s", line)
+		}
 	}
 
 	return name
@@ -3326,7 +3334,9 @@ func lookupLocalContactName(client *whatsmeow.Client, messageStore *MessageStore
 	).Scan(&localName)
 	if err == nil {
 		if localName != "" {
-			logger.Infof("Using local contact name for %s: %s", chatJID, localName)
+			if line := nameLogLine(logMessageContent, "Using local contact name for %s: %s", chatJID, localName); line != "" {
+				logger.Infof("%s", line)
+			}
 		}
 		return localName
 	}

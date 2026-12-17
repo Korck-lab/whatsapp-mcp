@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -195,4 +196,70 @@ func topLevelArgs(call string) string {
 		}
 	}
 	return b.String()
+}
+
+// A contact or group name on the Corporate WhatsApp is a third party's
+// personal data, as is a phone number. With WHATSAPP_LOG_CONTENT=0 no log line
+// may carry either; unset, the bridge logs as it always did.
+
+const logTestName = "Maria Cliente da Silva"
+
+func TestNameLineWithContentIsUnchanged(t *testing.T) {
+	got := nameLogLine(true, "Using group name: %s", "Obra Centro")
+	if want := "Using group name: Obra Centro"; got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestNameLineIsSkippedWithoutContent(t *testing.T) {
+	if got := nameLogLine(false, "Using contact name: %s", logTestName); got != "" {
+		t.Fatalf("WHATSAPP_LOG_CONTENT=0 must skip a line that names a contact, got %q", got)
+	}
+}
+
+// TestNoLogCallPrintsANameDirectly fails when a log or print call passes a
+// contact or group name itself, so WHATSAPP_LOG_CONTENT=0 cannot hold it back.
+// A name goes to the log only through nameLogLine.
+//
+// Limit: as TestNoLogCallPrintsMessageTextDirectly, it reads the call text.
+// It knows the names the bridge gives a display name (name, pushName,
+// existingName, localName, displayName, convName, groupName) and the whatsmeow
+// fields that hold one (PushName, FullName, FirstName, BusinessName, Name,
+// DisplayName, Subject).
+func TestNoLogCallPrintsANameDirectly(t *testing.T) {
+	nameArg := regexp.MustCompile(`[(,]\s*(name|pushName|existingName|localName|displayName|convName|groupName|[\w.]+\.(PushName|FullName|FirstName|BusinessName|Name|DisplayName|Subject))\s*[,)]`)
+	for _, bad := range logCallsMatching(t, nameArg) {
+		t.Errorf("logs a name directly: %s", bad)
+	}
+}
+
+// logCallsMatching returns "file:line: call" for each log or print call in the
+// bridge whose own arguments match arg. Nested calls are blanked, so a value
+// handed to a log_privacy.go helper does not count.
+func logCallsMatching(t *testing.T, arg *regexp.Regexp) []string {
+	t.Helper()
+	logCall := regexp.MustCompile(`\b(fmt\.Print(f|ln)?|log\.Print(f|ln)?|logger\.(Infof|Debugf|Warnf|Errorf))\(`)
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || f == "log_privacy.go" {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(src)
+		for _, loc := range logCall.FindAllStringIndex(text, -1) {
+			call := wholeCall(text, loc[1]-1)
+			if arg.MatchString(topLevelArgs(call)) {
+				line := strings.Count(text[:loc[0]], "\n") + 1
+				found = append(found, f+":"+strconv.Itoa(line)+": "+call)
+			}
+		}
+	}
+	return found
 }

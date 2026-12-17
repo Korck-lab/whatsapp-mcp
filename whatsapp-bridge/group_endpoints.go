@@ -183,7 +183,11 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 			participants = append(participants, jid)
 		}
 
-		fmt.Printf("→ /api/group/create name=%q participants=%d\n", name, len(participants))
+		if line := nameLogLine(logMessageContent, "→ /api/group/create name=%q participants=%d", name, len(participants)); line != "" {
+			fmt.Println(line)
+		} else {
+			fmt.Printf("→ /api/group/create participants=%d\n", len(participants))
+		}
 
 		info, err := client.CreateGroup(r.Context(), whatsmeow.ReqCreateGroup{
 			Name:         name,

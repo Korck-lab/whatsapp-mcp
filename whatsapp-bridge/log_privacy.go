@@ -77,3 +77,13 @@ func historyContentLogLine(withContent bool, content, mediaType string) string {
 	}
 	return fmt.Sprintf("Message content: %v, Media Type: %v", content, mediaType)
 }
+
+// nameLogLine is a line that carries a contact or group name. On the
+// Corporate WhatsApp that is a third party's personal data, so "" (skip it)
+// without content; with content the line is formatted as before.
+func nameLogLine(withContent bool, format string, args ...any) string {
+	if !withContent {
+		return ""
+	}
+	return fmt.Sprintf(format, args...)
+}
