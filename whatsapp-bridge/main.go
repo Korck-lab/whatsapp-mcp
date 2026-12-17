@@ -1735,6 +1735,35 @@ func resolveLIDChat(client *whatsmeow.Client, chat, senderAlt, recipientAlt type
 	return chat
 }
 
+// handleReceipt persists read state so consumers can distinguish genuine
+// unread from "latest message is inbound". Only our own reads count.
+func handleReceipt(client *whatsmeow.Client, messageStore *MessageStore, v *events.Receipt, logger waLog.Logger) {
+	if !isSelfReadReceipt(v) {
+		return
+	}
+	if !activeCustomerFilter.admitMessage(client, types.MessageInfo{MessageSource: v.MessageSource}) {
+		activeCustomerFilter.logDrops(logger, false)
+		return
+	}
+	chatJID := resolveLIDChat(client, v.Chat, v.SenderAlt, v.RecipientAlt, v.IsFromMe).String()
+	// Prefer the acknowledged messages' timestamps over the
+	// receipt event time so out-of-order delivery cannot advance
+	// the marker past an unread message.
+	readAt := v.Timestamp
+	ids := make([]string, len(v.MessageIDs))
+	for i, id := range v.MessageIDs {
+		ids[i] = string(id)
+	}
+	if ts, ok, err := messageStore.MaxMessageTimestamp(chatJID, ids); err != nil {
+		logger.Warnf("Failed to look up read receipt message times for %s: %v", logID(chatJID), err)
+	} else if ok {
+		readAt = ts
+	}
+	if err := messageStore.MarkChatRead(chatJID, readAt); err != nil {
+		logger.Warnf("Failed to mark chat %s read: %v", logID(chatJID), err)
+	}
+}
+
 // isSelfReadReceipt reports whether a receipt means WE read the chat (on this
 // or another device), as opposed to another user reading our outgoing message.
 // A DM self-read arrives as read-self; a group self-read arrives as a plain
@@ -1831,6 +1860,12 @@ func takeOriginalTimestamp(id string) (time.Time, bool) {
 }
 
 func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *events.Message, logger waLog.Logger) {
+	// The Customer filter runs first: a dropped chat is neither written nor
+	// named in a log line (customer_filter.go). Off, it admits everything.
+	if !activeCustomerFilter.admitMessage(client, msg.Info) {
+		activeCustomerFilter.logDrops(logger, false)
+		return
+	}
 	// Resolve LID-based chats to phone-based JIDs so that incoming
 	// and outgoing messages land in the same chat entry.
 	resolvedChat := resolveLIDChat(client, msg.Info.Chat, msg.Info.SenderAlt, msg.Info.RecipientAlt, msg.Info.IsFromMe)
@@ -2278,7 +2313,7 @@ func extractDirectPathFromURL(url string) string {
 // Outbound media: req.MediaPath in /api/send is validated against
 // allowedMediaRoots before sendWhatsAppMessage ever sees it. See
 // media_path.go.
-func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, token string, allowedMediaRoots []string) *http.ServeMux {
+func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, token string, allowedMediaRoots []string) http.Handler {
 	allowedHosts := buildAllowedHosts(port)
 	auth := func(h http.HandlerFunc) http.HandlerFunc {
 		return withAuth(token, allowedHosts, h)
@@ -2678,7 +2713,8 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		}
 	}))
 
-	return mux
+	// WHATSAPP_READ_ONLY=1 refuses every endpoint that sends (read_only.go).
+	return readOnlyGuard(mux, readOnlyFromEnv())
 }
 
 func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int, token string, allowedMediaRoots []string) {
@@ -2798,6 +2834,24 @@ func main() {
 		logger.Infof("Linked-device name set to %q (WHATSAPP_DEVICE_NAME)", deviceName)
 	}
 
+	// The Customer filter (customer_filter.go), OFF unless
+	// WHATSAPP_CUSTOMER_FILTER=1. On, it fails closed: no filter, no start.
+	// It is set before the client exists, so no event and no device-store
+	// write reaches the store without it.
+	cf, cfErr := customerFilterFromEnv()
+	if cfErr != nil {
+		logger.Errorf("%v", cfErr)
+		return
+	}
+	if cf != nil {
+		activeCustomerFilter = cf
+		cf.wrapDeviceStore(deviceStore)
+		logger.Infof("Customer filter on: only direct chats whose number also has a chat in the corporate store are kept")
+	}
+	if readOnlyFromEnv() {
+		logger.Infof("Read-only: every REST endpoint that sends is off")
+	}
+
 	// Create client instance
 	client := whatsmeow.NewClient(deviceStore, logger)
 	if client == nil {
@@ -2893,30 +2947,11 @@ func main() {
 			handleHistorySync(client, messageStore, v, logger)
 
 		case *events.Receipt:
-			// Persist read state so consumers can distinguish genuine unread
-			// from "latest message is inbound". Only our own reads count.
-			if isSelfReadReceipt(v) {
-				chatJID := resolveLIDChat(client, v.Chat, v.SenderAlt, v.RecipientAlt, v.IsFromMe).String()
-				// Prefer the acknowledged messages' timestamps over the
-				// receipt event time so out-of-order delivery cannot advance
-				// the marker past an unread message.
-				readAt := v.Timestamp
-				ids := make([]string, len(v.MessageIDs))
-				for i, id := range v.MessageIDs {
-					ids[i] = string(id)
-				}
-				if ts, ok, err := messageStore.MaxMessageTimestamp(chatJID, ids); err != nil {
-					logger.Warnf("Failed to look up read receipt message times for %s: %v", logID(chatJID), err)
-				} else if ok {
-					readAt = ts
-				}
-				if err := messageStore.MarkChatRead(chatJID, readAt); err != nil {
-					logger.Warnf("Failed to mark chat %s read: %v", logID(chatJID), err)
-				}
-			}
+			handleReceipt(client, messageStore, v, logger)
 
 		case *events.GroupInfo:
-			if v.Ephemeral != nil {
+			// The Customer filter keeps no group.
+			if v.Ephemeral != nil && activeCustomerFilter == nil {
 				expiration := uint32(0)
 				if v.Ephemeral.IsEphemeral {
 					expiration = v.Ephemeral.DisappearingTimer
@@ -2944,6 +2979,10 @@ func main() {
 			handleCallOffer(client, messageStore, v.BasicCallMeta, callType, isGroup, logger)
 
 		case *events.CallAccept:
+			if !activeCustomerFilter.admitCall(client, v.BasicCallMeta, false) {
+				activeCustomerFilter.logDrops(logger, false)
+				break
+			}
 			if err := messageStore.MarkCallAnswered(v.CallID, callChatJID(v.BasicCallMeta)); err != nil {
 				logger.Warnf("Failed to mark call answered: %v", err)
 			} else {
@@ -2951,6 +2990,10 @@ func main() {
 			}
 
 		case *events.CallReject:
+			if !activeCustomerFilter.admitCall(client, v.BasicCallMeta, false) {
+				activeCustomerFilter.logDrops(logger, false)
+				break
+			}
 			if err := messageStore.MarkCallRejected(v.CallID, callChatJID(v.BasicCallMeta)); err != nil {
 				logger.Warnf("Failed to mark call rejected: %v", err)
 			} else {
@@ -2958,6 +3001,10 @@ func main() {
 			}
 
 		case *events.CallTerminate:
+			if !activeCustomerFilter.admitCall(client, v.BasicCallMeta, false) {
+				activeCustomerFilter.logDrops(logger, false)
+				break
+			}
 			if err := messageStore.MarkCallTerminated(v.CallID, callChatJID(v.BasicCallMeta), v.Reason, v.Timestamp); err != nil {
 				logger.Warnf("Failed to mark call terminated: %v", err)
 			} else {
@@ -3373,6 +3420,10 @@ func callChatJID(meta types.BasicCallMeta) string {
 // notifying linked devices, so events observed here are always inbound and
 // isFromMe stays false. We keep the branch anyway in case behavior changes.
 func handleCallOffer(client *whatsmeow.Client, messageStore *MessageStore, meta types.BasicCallMeta, callType string, isGroup bool, logger waLog.Logger) {
+	if !activeCustomerFilter.admitCall(client, meta, isGroup) {
+		activeCustomerFilter.logDrops(logger, false)
+		return
+	}
 	chatJID := callChatJID(meta)
 
 	fromJID := ""
@@ -3413,6 +3464,8 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 		len(historySync.Data.Conversations),
 	)
 
+	defer activeCustomerFilter.logDrops(logger, true)
+
 	syncedCount := 0
 	for _, conversation := range historySync.Data.Conversations {
 		// Parse JID from the conversation
@@ -3424,6 +3477,11 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 
 		// Try to parse the JID
 		jid, err := types.ParseJID(rawChatJID)
+		// The Customer filter runs before the parse error is logged: a
+		// dropped conversation is neither written nor named in the log.
+		if !activeCustomerFilter.admitHistoryChat(client, jid, err) {
+			continue
+		}
 		if err != nil {
 			logger.Warnf("Failed to parse JID %s: %v", logID(rawChatJID), err)
 			continue
