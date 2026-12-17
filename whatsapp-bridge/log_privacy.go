@@ -21,9 +21,10 @@ import (
 //
 //   WHATSAPP_LOG_CONTENT=0  log a message by its id, chat and time only; skip
 //                           a line that names a contact or group; log a phone
-//                           number only as a per-run tag (redactID), also
-//                           in whatsmeow's own lines, whose DEBUG lines are
-//                           dropped (privateLogger).
+//                           number or a LID only as a per-run tag
+//                           (redactID), also in an error and in whatsmeow's
+//                           own lines, whose DEBUG lines are dropped
+//                           (privateLogger).
 //                           Unset or 1: everything is logged as before.
 //   WHATSAPP_LOG_LEVEL      DEBUG (default), INFO, WARN or ERROR for the
 //                           client logger. An unknown value falls back to
@@ -114,8 +115,10 @@ var idTagKey = func() []byte {
 // redactID is how a JID or a phone number goes into the log. With content it
 // is unchanged. Without it a phone number - a user JID, a bare number, an old
 // group id "<creator number>-<time>@g.us" - becomes "pn#<tag>" with its server
-// kept, the same tag for the same number within the run. An id that is not a
-// number (a group, a LID, a broadcast list) stays as it is.
+// kept, the same tag for the same number within the run. A LID ("@lid",
+// "@hosted.lid") is a stable id of one person too: it becomes "lid#<tag>" with
+// no server, so no "@lid" reaches the log. An id that is not a person (a
+// group, a broadcast list, a newsletter) stays as it is.
 func redactID(withContent bool, id string) string {
 	if withContent || id == "" {
 		return id
@@ -125,7 +128,9 @@ func redactID(withContent bool, id string) string {
 		user, server = id[:at], id[at+1:]
 	}
 	switch server {
-	case types.HiddenUserServer, types.HostedLIDServer, types.BroadcastServer, types.NewsletterServer:
+	case types.HiddenUserServer, types.HostedLIDServer:
+		return idTag("lid#", user)
+	case types.BroadcastServer, types.NewsletterServer:
 		return id
 	case types.GroupServer:
 		if !strings.Contains(user, "-") {
@@ -142,13 +147,23 @@ func redactID(withContent bool, id string) string {
 	if user == "" { // "@<number>": the digits are all on the right
 		user, server = server, ""
 	}
-	mac := hmac.New(sha256.New, idTagKey)
-	mac.Write([]byte(strings.TrimPrefix(user, "+")))
-	tag := "pn#" + hex.EncodeToString(mac.Sum(nil))[:10]
+	tag := idTag("pn#", strings.TrimPrefix(user, "+"))
 	if server == "" {
 		return tag
 	}
 	return tag + "@" + server
+}
+
+// idTag is kind followed by a keyed hash of user without its agent and device
+// parts ("<n>.0:3"). The kind is in the hash too, so a LID and a phone number
+// with the same digits never share a tag.
+func idTag(kind, user string) string {
+	if cut := strings.IndexAny(user, ".:"); cut >= 0 {
+		user = user[:cut]
+	}
+	mac := hmac.New(sha256.New, idTagKey)
+	mac.Write([]byte(kind + user))
+	return kind + hex.EncodeToString(mac.Sum(nil))[:10]
 }
 
 // logID is redactID with the bridge's WHATSAPP_LOG_CONTENT, for a log call.
@@ -156,11 +171,12 @@ func logID(id any) string {
 	return redactID(logMessageContent, fmt.Sprint(id))
 }
 
-// phoneJIDInText finds a phone-number JID inside a longer text: a user JID
-// with its agent and device parts, and an old "<number>-<time>@g.us" group.
-var phoneJIDInText = regexp.MustCompile(`\+?\d[\d.:]*@(?:s\.whatsapp\.net|c\.us|hosted)\b|\d+-\d+@g\.us\b`)
+// phoneJIDInText finds a person's JID inside a longer text: a phone or LID
+// user JID with its agent and device parts, and an old "<number>-<time>@g.us"
+// group. "hosted.lid" comes before "hosted", or a LID is read as a phone.
+var phoneJIDInText = regexp.MustCompile(`\+?\d[\d.:]*@(?:s\.whatsapp\.net|c\.us|hosted\.lid|hosted|lid)\b|\d+-\d+@g\.us\b`)
 
-// redactText is redactID for every phone-number JID inside a text that was
+// redactText is redactID for every phone-number and LID JID inside a text that was
 // built before it is logged: a status, an error, a media path under
 // store/<chat JID>/. With content it is unchanged. A bare number in free text
 // is not found: it cannot be told from a timestamp or an id.

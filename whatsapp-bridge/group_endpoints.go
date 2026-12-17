@@ -194,7 +194,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 			Participants: participants,
 		})
 		if err != nil {
-			fmt.Printf("← /api/group/create error=%v\n", err)
+			fmt.Printf("← /api/group/create error=%v\n", logText(err))
 			writeGroupError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -254,7 +254,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 
 		changed, err := client.UpdateGroupParticipants(r.Context(), groupJID, participants, action)
 		if err != nil {
-			fmt.Printf("← /api/group/participants error=%v\n", err)
+			fmt.Printf("← /api/group/participants error=%v\n", logText(err))
 			writeGroupError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -352,7 +352,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 
 		pictureID, err := client.SetGroupPhoto(r.Context(), groupJID, avatar)
 		if err != nil {
-			fmt.Printf("← /api/group/photo error=%v\n", err)
+			fmt.Printf("← /api/group/photo error=%v\n", logText(err))
 			writeGroupError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

@@ -169,7 +169,7 @@ func NewMessageStore() (*MessageStore, error) {
 	// Missing DBs are expected on first run and should not create a new file.
 	waDB, err := openWhatsmeowContactsDB(whatsmeowDBPath)
 	if err != nil {
-		fmt.Printf("Warning: could not open whatsmeow database for contact resolution: %v\n", err)
+		fmt.Printf("Warning: could not open whatsmeow database for contact resolution: %v\n", logText(err))
 	}
 
 	if err := ensureMessageStoreSchema(db); err != nil {
@@ -1295,11 +1295,11 @@ func resolveRecipientJID(client *whatsmeow.Client, recipient string) (types.JID,
 		} else {
 			// Cache miss or cache error — ask the WhatsApp server.
 			if lidErr != nil {
-				fmt.Printf("Warning: LID cache lookup failed for %s: %v, falling back to server\n", logID(recipientJID), lidErr)
+				fmt.Printf("Warning: LID cache lookup failed for %s: %v, falling back to server\n", logID(recipientJID), logText(lidErr))
 			}
 			userLID, infoErr := userInfoLID(ctx, client, recipientJID)
 			if infoErr != nil {
-				fmt.Printf("Warning: server LID lookup failed for %s: %v\n", logID(recipientJID), infoErr)
+				fmt.Printf("Warning: server LID lookup failed for %s: %v\n", logID(recipientJID), logText(infoErr))
 			} else if !userLID.IsEmpty() {
 				fmt.Printf("Resolved %s -> %s (LID via server)\n", logID(recipientJID), logID(userLID))
 				recipientJID = userLID
@@ -1327,7 +1327,7 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 		if strings.Contains(mention, "@") {
 			parsed, err := types.ParseJID(mention)
 			if err != nil {
-				fmt.Printf("Warning: skipping unparseable mention %q: %v\n", logID(mention), err)
+				fmt.Printf("Warning: skipping unparseable mention %q: %v\n", logID(mention), logText(err))
 				continue
 			}
 			jid = parsed
@@ -1559,13 +1559,13 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		// contact/group name; we don't have one available here and
 		// must not clobber names from inbound handling or history sync.
 		if chatErr := messageStore.StoreChat(chatJID, "", timestamp); chatErr != nil {
-			fmt.Printf("Warning: failed to store outbound chat metadata: %v\n", chatErr)
+			fmt.Printf("Warning: failed to store outbound chat metadata: %v\n", logText(chatErr))
 		}
 		if storeErr := messageStore.StoreMessage(
 			resp.ID, chatJID, senderUser, message, timestamp, true,
 			mediaType, filename, "", nil, nil, nil, 0, quotedMsgID,
 		); storeErr != nil {
-			fmt.Printf("Warning: failed to persist outbound message: %v\n", storeErr)
+			fmt.Printf("Warning: failed to persist outbound message: %v\n", logText(storeErr))
 		}
 	}
 
@@ -2481,7 +2481,7 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		}
 		if err := messageStore.MarkChatRead(req.ChatJID, localReadAt); err != nil {
 			// Receipt already sent; log but still report success to the caller.
-			fmt.Printf("Warning: failed to persist local read marker for %s: %v\n", logID(req.ChatJID), err)
+			fmt.Printf("Warning: failed to persist local read marker for %s: %v\n", logID(req.ChatJID), logText(err))
 		}
 
 		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: true, Message: "Messages marked as read"})
@@ -2701,7 +2701,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 	// Run server in a goroutine so it doesn't block
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			fmt.Printf("REST API server error: %v\n", err)
+			fmt.Printf("REST API server error: %v\n", logText(err))
 		}
 	}()
 }
@@ -3760,7 +3760,7 @@ func lidFromPresence(ctx context.Context, client *whatsmeow.Client, pn types.JID
 	defer cancel()
 	res, err := presenceLookup(ctx, client, []string{pn.User})
 	if err != nil {
-		fmt.Printf("Warning: presence lookup failed for %s: %v\n", logID(pn), err)
+		fmt.Printf("Warning: presence lookup failed for %s: %v\n", logID(pn), logText(err))
 		return types.JID{}, false
 	}
 	for _, r := range res {

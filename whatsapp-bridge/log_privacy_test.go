@@ -241,7 +241,15 @@ func TestNoLogCallPrintsANameDirectly(t *testing.T) {
 // handed to a log_privacy.go helper does not count.
 func logCallsMatching(t *testing.T, arg *regexp.Regexp) []string {
 	t.Helper()
-	logCall := regexp.MustCompile(`\b(fmt\.Print(f|ln)?|log\.Print(f|ln)?|logger\.(Infof|Debugf|Warnf|Errorf))\(`)
+	return callsMatching(t, regexp.MustCompile(`\b(fmt\.Print(f|ln)?|log\.Print(f|ln)?|logger\.(Infof|Debugf|Warnf|Errorf))\(`), arg)
+}
+
+// printCall is a print that writes to stdout as it is: privateLogger does not
+// see it.
+var printCall = regexp.MustCompile(`\b(fmt\.Print(f|ln)?|log\.Print(f|ln)?)\(`)
+
+func callsMatching(t *testing.T, logCall, arg *regexp.Regexp) []string {
+	t.Helper()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -305,10 +313,38 @@ func TestIDWithoutContentHidesThePhoneNumber(t *testing.T) {
 	}
 }
 
-// An id that is not a phone number stays as it is: a group, a LID, a
-// broadcast list, and nothing.
+const logTestLID = "123456789012345"
+
+// A LID is a stable id of one person, as personal as a phone number. Without
+// content it becomes "lid#<tag>": no digits of the LID and no "@lid", so a
+// count of "@lid" in the journal stays 0. The tag is stable within the run,
+// one per LID whatever the device, and never the tag of a phone number.
+func TestIDWithoutContentHidesALID(t *testing.T) {
+	plain := redactID(false, logTestLID+"@lid")
+	for _, id := range []string{logTestLID + "@lid", logTestLID + ":7@lid", logTestLID + ".0:7@lid", logTestLID + "@hosted.lid"} {
+		got := redactID(false, id)
+		if strings.Contains(got, "456789012") || strings.Contains(got, "@lid") || !strings.HasPrefix(got, "lid#") {
+			t.Errorf("redactID(false, %q) = %q, want a lid# tag with no LID digits and no @lid", id, got)
+		}
+		if again := redactID(false, id); again != got {
+			t.Errorf("redactID(false, %q) is not stable: %q then %q", id, got, again)
+		}
+	}
+	if dev := redactID(false, logTestLID+":7@lid"); dev != plain {
+		t.Errorf("one LID, one tag: %q vs %q", dev, plain)
+	}
+	if redactID(false, "100000000000001@lid") == redactID(false, "100000000000002@lid") {
+		t.Error("two LIDs must get two tags")
+	}
+	if got := redactID(true, logTestLID+"@lid"); got != logTestLID+"@lid" {
+		t.Errorf("with content a LID is unchanged, got %q", got)
+	}
+}
+
+// An id that is not a person stays as it is: a group, a broadcast list, a
+// newsletter, and nothing.
 func TestIDWithoutContentKeepsIdsThatAreNotPhoneNumbers(t *testing.T) {
-	for _, id := range []string{"120363000000000000@g.us", "123456789012345@lid", "status@broadcast", ""} {
+	for _, id := range []string{"120363000000000000@g.us", "status@broadcast", "120363000000000001@newsletter", ""} {
 		if got := redactID(false, id); got != id {
 			t.Errorf("redactID(false, %q) = %q, want it unchanged", id, got)
 		}
@@ -341,6 +377,17 @@ func TestNoLogCallPrintsAPhoneNumberDirectly(t *testing.T) {
 	}
 }
 
+// TestNoPrintCallPrintsAnErrorDirectly fails when a fmt or log print passes an
+// error value itself. An error is text built before the call, and it can quote
+// a phone or LID JID ("... for <lid>@lid: ..."), so it goes to the log only
+// through logText. logger.* calls are left out: privateLogger redacts them.
+func TestNoPrintCallPrintsAnErrorDirectly(t *testing.T) {
+	errArg := regexp.MustCompile(`[(,]\s*(err|\w+Err)(\.Error\(\))?\s*[,)]`)
+	for _, bad := range callsMatching(t, printCall, errArg) {
+		t.Errorf("prints an error directly: %s", bad)
+	}
+}
+
 func TestIDWithoutContentHidesANumberWithNoUserPart(t *testing.T) {
 	if got := redactID(false, "@"+logTestPhone); strings.Contains(got, "987654321") {
 		t.Fatalf("got %q, want no phone number", got)
@@ -363,13 +410,36 @@ func TestTextWithoutContentHidesEveryPhoneJID(t *testing.T) {
 	if strings.Contains(got, "987654321") {
 		t.Fatalf("got %q, want no phone number", got)
 	}
-	for _, keep := range []string{"Error decrypting message ABC from ", "120363000000000000@g.us", "123456789012345@lid", "/image.jpg"} {
+	if strings.Contains(got, "456789012") || strings.Contains(got, "@lid") {
+		t.Fatalf("got %q, want no LID", got)
+	}
+	for _, keep := range []string{"Error decrypting message ABC from ", "120363000000000000@g.us", " via lid#", "/image.jpg"} {
 		if !strings.Contains(got, keep) {
 			t.Errorf("got %q, want it to keep %q", got, keep)
 		}
 	}
 	if same := redactText(true, in); same != in {
 		t.Fatalf("with content the text is unchanged, got %q", same)
+	}
+}
+
+// Every server a person's JID can carry, with and without a device, inside a
+// built text: none of its digits and no "@lid" may stay.
+func TestTextWithoutContentHidesEveryUserJIDServer(t *testing.T) {
+	for _, server := range []string{"s.whatsapp.net", "c.us", "hosted", "lid", "hosted.lid"} {
+		for _, user := range []string{logTestLID, logTestLID + ":7", logTestLID + ".0:7"} {
+			in := "Unavailable message ABC from " + user + "@" + server + " in 120363000000000000@g.us (type: \"\")"
+			got := redactText(false, in)
+			if strings.Contains(got, "456789012") || strings.Contains(got, "@lid") {
+				t.Errorf("redactText(false, %q) = %q, want no user id", in, got)
+			}
+			if !strings.Contains(got, " in 120363000000000000@g.us (type:") {
+				t.Errorf("redactText(false, %q) = %q, want the rest kept", in, got)
+			}
+			if strings.HasSuffix(server, "lid") != strings.Contains(got, "from lid#") {
+				t.Errorf("redactText(false, %q) = %q, want a lid# tag for a LID and only for it", in, got)
+			}
+		}
 	}
 }
 
@@ -405,6 +475,18 @@ func TestPrivateLoggerWithoutContentRedactsAndDropsDebug(t *testing.T) {
 	}
 	if lines[1] != "INFO Got 2 receipts in 120363000000000000@g.us" {
 		t.Errorf("got %q", lines[1])
+	}
+}
+
+// whatsmeow's "Unavailable message %s from %s (type: %q)" (message.go, WARN)
+// names the sender by LID: info.SourceString() is "<sender> in <chat>".
+func TestPrivateLoggerWithoutContentHidesALIDSender(t *testing.T) {
+	var lines []string
+	l := privateLogger(recordedLog{&lines}, false).Sub("Client")
+	l.Warnf("Unavailable message %s from %s (type: %q)", "ABC", logTestLID+":7@lid in 120363000000000000@g.us", "")
+	if len(lines) != 1 || strings.Contains(lines[0], "456789012") || strings.Contains(lines[0], "@lid") ||
+		!strings.HasPrefix(lines[0], "WARN Unavailable message ABC from lid#") {
+		t.Fatalf("got %q, want the line with a lid# tag and no LID", lines)
 	}
 }
 

@@ -205,7 +205,7 @@ func registerCheckNumbers(mux *http.ServeMux, auth func(http.HandlerFunc) http.H
 
 		found, err := queryAll(r.Context(), check, p, round1)
 		if err != nil {
-			fmt.Printf("← /api/check-numbers error=%v\n", err)
+			fmt.Printf("← /api/check-numbers error=%v\n", logText(err))
 			writeGroupError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -226,7 +226,7 @@ func registerCheckNumbers(mux *http.ServeMux, auth func(http.HandlerFunc) http.H
 		}
 		found2, err := queryAll(r.Context(), check, p, round2)
 		if err != nil {
-			fmt.Printf("← /api/check-numbers error=%v\n", err)
+			fmt.Printf("← /api/check-numbers error=%v\n", logText(err))
 			writeGroupError(w, http.StatusBadGateway, err.Error())
 			return
 		}

@@ -69,7 +69,7 @@ func registerArchive(mux *http.ServeMux, auth func(http.HandlerFunc) http.Handle
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if err := send(ctx, appstate.BuildArchive(jid, *req.Archive, time.Time{}, nil)); err != nil {
-			fmt.Printf("← /api/archive error=%v\n", err)
+			fmt.Printf("← /api/archive error=%v\n", logText(err))
 			writeGroupError(w, http.StatusBadGateway, err.Error())
 			return
 		}
