@@ -395,7 +395,7 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WHATSAPP_CUSTOMER_FILTER_CORPORATE_DB` | none | The corporate `messages.db`, read only; required with the filter on |
 | `WHATSAPP_CUSTOMER_FILTER_IGNORE_FILE` | `store/customer-filter.ignore` | Numbers to drop even when they pass, one per line |
 | `WHATSAPP_CUSTOMER_FILTER_STATE_DIR` | `store` | Where the filter keeps its key and dropped list |
-| `WHATSAPP_READ_ONLY` | `0` | Set to `1` to refuse (403) every REST endpoint that sends |
+| `WHATSAPP_READ_ONLY` | `0` | Set to `1` to refuse (403) every REST endpoint but health and download; an unknown value stops the bridge |
 | `WHATSAPP_DB_PATH`     | `../whatsapp-bridge/store/messages.db`   | Path to SQLite database                      |
 | `WHATSMEOW_DB_PATH`    | `../whatsapp-bridge/store/whatsapp.db`   | whatsmeow DB used for LID ↔ phone resolution |
 | `WHATSAPP_API_URL`     | `http://localhost:8080/api`              | Go bridge REST API URL                       |

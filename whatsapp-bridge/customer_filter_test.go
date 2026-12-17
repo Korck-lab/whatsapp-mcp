@@ -553,6 +553,12 @@ func (r *recordingSettings) PutMessageSecrets(_ context.Context, in []store.Mess
 	}
 	return nil
 }
+func (r *recordingSettings) PutPrivacyTokens(_ context.Context, tokens ...store.PrivacyToken) error {
+	for _, tk := range tokens {
+		r.wrote = append(r.wrote, tk.User)
+	}
+	return nil
+}
 func (r *recordingSettings) PutMessageSecret(_ context.Context, c, _ types.JID, _ types.MessageID, _ []byte) error {
 	r.wrote = append(r.wrote, c)
 	return nil
@@ -638,5 +644,107 @@ func TestReadOnlyRefusesEveryEndpointThatSends(t *testing.T) {
 	mux.ServeHTTP(resp, req)
 	if resp.Code == http.StatusForbidden {
 		t.Errorf("/api/health answered 403 in read-only mode")
+	}
+}
+
+// Read-only is an allow-list: a path the bridge gains later is refused until
+// somebody names it read-only. A new sending endpoint is closed by default.
+func TestReadOnlyRefusesAPathItDoesNotKnow(t *testing.T) {
+	const token = "readonlytesttoken1234567890abcd"
+	t.Setenv("WHATSAPP_READ_ONLY", "1")
+	mux := newRESTMux(newTestClient(&mockLIDStore{}), newTestMessageStore(t), 8080, token, nil)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/some-future-send", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	mux.ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Errorf("an unknown path answered %d in read-only mode, want 403", resp.Code)
+	}
+}
+
+// An unknown WHATSAPP_READ_ONLY value is an error, and the REST mux treats it
+// as on: a typo never turns sending back on.
+func TestReadOnlyUnknownValueFailsClosed(t *testing.T) {
+	for _, c := range []struct {
+		val     string
+		wantOn  bool
+		wantErr bool
+	}{{"", false, false}, {"0", false, false}, {"1", true, false}, {"true", true, false}, {"yes-please", true, true}} {
+		t.Setenv("WHATSAPP_READ_ONLY", c.val)
+		on, err := readOnlyFromEnv()
+		if on != c.wantOn || (err != nil) != c.wantErr {
+			t.Errorf("%q: on=%v err=%v, want on=%v err=%v", c.val, on, err, c.wantOn, c.wantErr)
+		}
+	}
+	const token = "readonlytesttoken1234567890abcd"
+	t.Setenv("WHATSAPP_READ_ONLY", "yes-please")
+	mux := newRESTMux(newTestClient(&mockLIDStore{}), newTestMessageStore(t), 8080, token, nil)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/send", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	mux.ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Errorf("/api/send answered %d with an unknown read-only value, want 403", resp.Code)
+	}
+}
+
+// A dropped chat the filter cannot save, and a corporate store it cannot
+// read, each write a line with no identifier: nothing fails silently.
+func TestCustomerFilterStateFailureIsReportedWithNoIdentifier(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory mode this test relies on")
+	}
+	corp := newCorporateStore(t)
+	dir := t.TempDir()
+	f := withCustomerFilterState(t, corp, dir)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.Remove(corp); err != nil {
+		t.Fatal(err)
+	}
+	f.loadedAt = time.Time{}
+	out := captureOutput(t, func(logger waLog.Logger) {
+		f.admitChat(cfStranger, types.EmptyJID)
+		f.logDrops(logger, true)
+	})
+	if !strings.Contains(out, "could not save 1 dropped") {
+		t.Errorf("a failed save of the dropped list left no line: %q", out)
+	}
+	if !strings.Contains(out, "could not read the corporate store") {
+		t.Errorf("a failed corporate read left no line: %q", out)
+	}
+	if strings.Contains(out, cfStranger.User) {
+		t.Errorf("the failure line names the chat")
+	}
+}
+
+// A drop is for good, so it is decided on a fresh read: a number the
+// corporate store learned a moment ago is kept, not dropped by a stale set.
+func TestNewCorporateCustomerIsNotDroppedByAStaleSet(t *testing.T) {
+	corp := newCorporateStore(t)
+	f := withCustomerFilter(t, corp)
+	addCorporateChat(t, corp, cfCustomer)
+	f.mu.Lock()
+	f.loadedAt = time.Now().Add(-2 * corporateRecheck)
+	f.mu.Unlock()
+	if !f.admitChat(cfCustomer, types.EmptyJID) {
+		t.Fatalf("a customer the corporate store holds now was dropped on a stale set")
+	}
+}
+
+// whatsmeow stores a privacy token for each contact that sends one. With the
+// filter on, only a customer's token is written; the bridge never sends, so
+// it never needs a stranger's.
+func TestCustomerFilter_DeviceStorePrivacyTokensOfCustomersOnly(t *testing.T) {
+	f := withCustomerFilter(t, newCorporateStore(t, cfCustomer.String()))
+	rec := &recordingSettings{}
+	dev := &store.Device{Contacts: &recordingContacts{}, PrivacyTokens: rec, LIDs: &mockLIDStore{}}
+	f.wrapDeviceStore(dev)
+	_ = dev.PrivacyTokens.PutPrivacyTokens(context.Background(),
+		store.PrivacyToken{User: cfStranger}, store.PrivacyToken{User: cfGroup}, store.PrivacyToken{User: cfCustomer})
+	if len(rec.wrote) != 1 || rec.wrote[0] != cfCustomer {
+		t.Fatalf("device store got %d privacy tokens, want only the customer's", len(rec.wrote))
 	}
 }

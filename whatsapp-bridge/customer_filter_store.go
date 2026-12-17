@@ -11,7 +11,7 @@ import (
 // whatsmeow keeps its own device store (store/whatsapp.db) and writes into
 // it, outside the event handler, the names of every contact it sees (push
 // names, business names, the address book from app state), every chat's
-// settings (mute, pin, archive) and message secrets. With the
+// settings (mute, pin, archive), message secrets and privacy tokens. With the
 // Customer filter on, those writes pass the same rule as a chat. A write the
 // rule refuses is skipped as if done: whatsmeow does not need a stranger's
 // name to work. Signal sessions, identity keys and the lid map are not
@@ -29,6 +29,9 @@ func (f *customerFilter) wrapDeviceStore(dev *store.Device) {
 	}
 	if dev.MsgSecrets != nil {
 		dev.MsgSecrets = &filteredMsgSecrets{MsgSecretStore: dev.MsgSecrets, f: f, dev: dev}
+	}
+	if dev.PrivacyTokens != nil {
+		dev.PrivacyTokens = &filteredPrivacyTokens{PrivacyTokenStore: dev.PrivacyTokens, f: f, dev: dev}
 	}
 }
 
@@ -183,4 +186,25 @@ func (m *filteredMsgSecrets) PutMessageSecret(ctx context.Context, chat, sender 
 		return nil
 	}
 	return m.MsgSecretStore.PutMessageSecret(ctx, chat, sender, id, secret)
+}
+
+// filteredPrivacyTokens keeps a customer's privacy token only. The token is
+// needed to send to a contact, and this bridge never sends.
+type filteredPrivacyTokens struct {
+	store.PrivacyTokenStore
+	f   *customerFilter
+	dev *store.Device
+}
+
+func (p *filteredPrivacyTokens) PutPrivacyTokens(ctx context.Context, tokens ...store.PrivacyToken) error {
+	kept := make([]store.PrivacyToken, 0, len(tokens))
+	for _, tk := range tokens {
+		if p.f.admitUser(p.dev, tk.User) {
+			kept = append(kept, tk)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return p.PrivacyTokenStore.PutPrivacyTokens(ctx, kept...)
 }

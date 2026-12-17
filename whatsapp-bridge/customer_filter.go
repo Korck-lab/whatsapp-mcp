@@ -53,6 +53,8 @@ type customerFilter struct {
 	pendingDrops int
 	totalDrops   int
 	lastDropLine time.Time
+	saveFailures int // dropped digests the state dir did not take
+	readFailures int // reads of the corporate store or ignore file that failed
 }
 
 const dropLineEvery = time.Minute
@@ -65,6 +67,10 @@ const (
 // corporateRefresh bounds how stale the corporate set may be: a new customer
 // of the corporate number is seen within this time.
 const corporateRefresh = 30 * time.Second
+
+// corporateRecheck: a drop is for good, so before a number is dropped the
+// corporate set is read again when it is older than this.
+const corporateRecheck = 2 * time.Second
 
 func newCustomerFilter(corporateDB, ignoreFile, stateDir string) (*customerFilter, error) {
 	f := &customerFilter{corporateDB: corporateDB, ignoreFile: ignoreFile, stateDir: stateDir}
@@ -86,9 +92,13 @@ func newCustomerFilter(corporateDB, ignoreFile, stateDir string) (*customerFilte
 // f.mu held.
 func (f *customerFilter) refresh() {
 	if time.Since(f.loadedAt) > corporateRefresh {
-		_ = f.reloadCorporate()
+		if err := f.reloadCorporate(); err != nil {
+			f.readFailures++
+		}
 	}
-	_ = f.reloadIgnored()
+	if err := f.reloadIgnored(); err != nil {
+		f.readFailures++
+	}
 }
 
 // reloadIgnored reads the ignore file when its size or mtime changed. A
@@ -208,14 +218,25 @@ func (f *customerFilter) logDrops(logger waLog.Logger, force bool) {
 	}
 	f.mu.Lock()
 	n, total := f.pendingDrops, f.totalDrops
-	due := n > 0 && (force || time.Since(f.lastDropLine) >= dropLineEvery)
+	saves, reads := f.saveFailures, f.readFailures
+	due := (n > 0 || saves > 0 || reads > 0) && (force || time.Since(f.lastDropLine) >= dropLineEvery)
 	if due {
-		f.pendingDrops = 0
+		f.pendingDrops, f.saveFailures, f.readFailures = 0, 0, 0
 		f.lastDropLine = time.Now()
 	}
 	f.mu.Unlock()
-	if due {
+	if !due {
+		return
+	}
+	if n > 0 {
 		logger.Infof("customer filter: dropped %d events (%d since start); not stored, not named", n, total)
+	}
+	if saves > 0 {
+		// Kept in memory, so the chat stays dropped until a restart.
+		logger.Errorf("customer filter: could not save %d dropped chats to the state dir; they stay dropped until a restart", saves)
+	}
+	if reads > 0 {
+		logger.Errorf("customer filter: could not read the corporate store or the ignore file %d times; the last good read is kept", reads)
 	}
 }
 
@@ -242,6 +263,11 @@ func (f *customerFilter) admitLocked(chat, lid types.JID) bool {
 		return false
 	}
 	f.refresh()
+	if !f.corporate[n] && time.Since(f.loadedAt) > corporateRecheck {
+		if err := f.reloadCorporate(); err != nil {
+			f.readFailures++
+		}
+	}
 	if !f.corporate[n] || f.ignored[n] {
 		f.drop("pn:" + n)
 		return false
@@ -267,10 +293,13 @@ func (f *customerFilter) drop(k string) {
 	f.dropped[d] = true
 	fh, err := os.OpenFile(filepath.Join(f.stateDir, droppedFileName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
+		f.saveFailures++
 		return
 	}
-	_, _ = fh.WriteString(d + "\n")
-	_ = fh.Close()
+	_, werr := fh.WriteString(d + "\n")
+	if cerr := fh.Close(); werr != nil || cerr != nil {
+		f.saveFailures++
+	}
 }
 
 // loadDropped reads the key (made on first start) and the dropped list.

@@ -2714,7 +2714,8 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 	}))
 
 	// WHATSAPP_READ_ONLY=1 refuses every endpoint that sends (read_only.go).
-	return readOnlyGuard(mux, readOnlyFromEnv())
+	readOnly, _ := readOnlyFromEnv() // an unknown value reads as on; main stops on it
+	return readOnlyGuard(mux, readOnly)
 }
 
 func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int, token string, allowedMediaRoots []string) {
@@ -2848,8 +2849,13 @@ func main() {
 		cf.wrapDeviceStore(deviceStore)
 		logger.Infof("Customer filter on: only direct chats whose number also has a chat in the corporate store are kept")
 	}
-	if readOnlyFromEnv() {
-		logger.Infof("Read-only: every REST endpoint that sends is off")
+	readOnly, roErr := readOnlyFromEnv()
+	if roErr != nil {
+		logger.Errorf("%v", roErr)
+		return
+	}
+	if readOnly {
+		logger.Infof("Read-only: every REST endpoint but health and download is off")
 	}
 
 	// Create client instance
