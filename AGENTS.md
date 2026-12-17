@@ -109,7 +109,7 @@ A failing blocking job is a hard block — fix it or explain in the PR why it's 
 | `WEBHOOK_URL` | `http://localhost:8769/whatsapp/webhook` | Outgoing webhook for incoming messages (empty falls back to this default) |
 | `WEBHOOK_ENABLED` | `true` | Set to `false` to disable outbound webhooks entirely |
 | `FORWARD_SELF` | `true` | Whether self-sent messages are forwarded (`getEnvBool` default; set `FORWARD_SELF=false` to disable) |
-| `WHATSAPP_LOG_CONTENT` | `1` | `0` logs a message by its id, chat and time only, never its text, never a contact or group name, and a phone number or a LID only as a per-run tag, also in an error and in whatsmeow's own lines, whose DEBUG lines are then dropped; an unknown value keeps the text and logs a warning |
+| `WHATSAPP_LOG_CONTENT` | `1` | `0` logs a message by its id, chat and time only, never its text, never a contact or group name, and a phone number or a LID only as a per-run tag, also in an error and in whatsmeow's own lines, whose DEBUG lines are then dropped, and a media upload with no key, URL, path or hash; an unknown value keeps the text and logs a warning |
 | `WHATSAPP_LOG_LEVEL` | `DEBUG` | Bridge client log level: `DEBUG`, `INFO`, `WARN` or `ERROR`; an unknown value falls back to `DEBUG` with a warning |
 | `WHATSAPP_PARENT_WATCHDOG_S` | `30` | Stdio parent-liveness poll interval (seconds). Exits when the original parent is gone (POSIX reparent). Soft stdin EOF alone does not exit. |
 

@@ -257,5 +257,5 @@ func uploadLogLine(withContent bool, resp whatsmeow.UploadResponse) string {
 	if !withContent {
 		return "Media uploaded"
 	}
-	return strings.TrimSuffix(fmt.Sprintln("Media uploaded", resp), "\n")
+	return fmt.Sprintf("Media uploaded %v", resp)
 }
