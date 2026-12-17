@@ -2190,7 +2190,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	// Check if file already exists
 	if _, err := os.Stat(localPath); err == nil {
 		// File exists, return it
-		fmt.Printf("📁 File already exists: %s\n", absPath)
+		fmt.Printf("📁 File already exists: %s\n", logText(absPath))
 		return true, mediaType, filename, absPath, nil
 	}
 
@@ -2244,7 +2244,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 		return false, "", "", "", fmt.Errorf("failed to save media file: %v", err)
 	}
 
-	fmt.Printf("Successfully downloaded %s media to %s (%d bytes)\n", mediaType, absPath, len(mediaData))
+	fmt.Printf("Successfully downloaded %s media to %s (%d bytes)\n", mediaType, logText(absPath), len(mediaData))
 	return true, mediaType, filename, absPath, nil
 }
 
@@ -2361,7 +2361,7 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 
 		// Send the message
 		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions)
-		fmt.Printf("← /api/send success=%v status=%q\n", success, message)
+		fmt.Println(sendStatusLogLine(logMessageContent, success, message))
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
 
@@ -2721,7 +2721,7 @@ func main() {
 
 	// Client logger level: WHATSAPP_LOG_LEVEL, DEBUG by default
 	logLevel, logLevelWarning := logLevelFromEnv()
-	logger := waLog.Stdout("Client", logLevel, true)
+	logger := privateLogger(waLog.Stdout("Client", logLevel, true), logMessageContent)
 	for _, w := range []string{logLevelWarning, logContentWarning} {
 		if w != "" {
 			logger.Warnf("%s", w)
@@ -2732,7 +2732,7 @@ func main() {
 	logger.Infof("%s", webhookStartupMessage(forwardSelfMessages))
 
 	// Create database connection for storing session data
-	dbLog := waLog.Stdout("Database", "INFO", true)
+	dbLog := privateLogger(waLog.Stdout("Database", "INFO", true), logMessageContent)
 
 	// Create directory for database if it doesn't exist
 	if err := os.MkdirAll("store", 0755); err != nil {

@@ -7,8 +7,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
+
+	"go.mau.fi/whatsmeow/types"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // Message text, a contact or group name and a phone number in the log are
@@ -17,7 +21,9 @@ import (
 //
 //   WHATSAPP_LOG_CONTENT=0  log a message by its id, chat and time only; skip
 //                           a line that names a contact or group; log a phone
-//                           number only as a per-run tag (redactID).
+//                           number only as a per-run tag (redactID), also
+//                           in whatsmeow's own lines, whose DEBUG lines are
+//                           dropped (privateLogger).
 //                           Unset or 1: everything is logged as before.
 //   WHATSAPP_LOG_LEVEL      DEBUG (default), INFO, WARN or ERROR for the
 //                           client logger. An unknown value falls back to
@@ -85,8 +91,8 @@ func historyContentLogLine(withContent bool, content, mediaType string) string {
 	return fmt.Sprintf("Message content: %v, Media Type: %v", content, mediaType)
 }
 
-// nameLogLine is a line that carries a contact or group name. On the
-// Corporate WhatsApp that is a third party's personal data, so "" (skip it)
+// nameLogLine is a line that carries a contact or group name. On a business
+// account that is a third party's personal data, so "" (skip it)
 // without content; with content the line is formatted as before.
 func nameLogLine(withContent bool, format string, args ...any) string {
 	if !withContent {
@@ -119,18 +125,22 @@ func redactID(withContent bool, id string) string {
 		user, server = id[:at], id[at+1:]
 	}
 	switch server {
-	case "lid", "hosted.lid", "broadcast", "newsletter":
+	case types.HiddenUserServer, types.HostedLIDServer, types.BroadcastServer, types.NewsletterServer:
 		return id
-	case "g.us":
+	case types.GroupServer:
 		if !strings.Contains(user, "-") {
 			return id
 		}
 	}
-	if !strings.ContainsAny(user, "0123456789") {
+	if !strings.ContainsAny(id, "0123456789") {
 		return id
 	}
-	if colon := strings.Index(user, ":"); colon >= 0 {
-		user = user[:colon]
+	// One tag per number: cut the agent and device parts ("<n>.0:3").
+	if cut := strings.IndexAny(user, ".:"); cut >= 0 {
+		user = user[:cut]
+	}
+	if user == "" { // "@<number>": the digits are all on the right
+		user, server = server, ""
 	}
 	mac := hmac.New(sha256.New, idTagKey)
 	mac.Write([]byte(strings.TrimPrefix(user, "+")))
@@ -144,4 +154,68 @@ func redactID(withContent bool, id string) string {
 // logID is redactID with the bridge's WHATSAPP_LOG_CONTENT, for a log call.
 func logID(id any) string {
 	return redactID(logMessageContent, fmt.Sprint(id))
+}
+
+// phoneJIDInText finds a phone-number JID inside a longer text: a user JID
+// with its agent and device parts, and an old "<number>-<time>@g.us" group.
+var phoneJIDInText = regexp.MustCompile(`\+?\d[\d.:]*@(?:s\.whatsapp\.net|c\.us|hosted)\b|\d+-\d+@g\.us\b`)
+
+// redactText is redactID for every phone-number JID inside a text that was
+// built before it is logged: a status, an error, a media path under
+// store/<chat JID>/. With content it is unchanged. A bare number in free text
+// is not found: it cannot be told from a timestamp or an id.
+func redactText(withContent bool, s string) string {
+	if withContent {
+		return s
+	}
+	return phoneJIDInText.ReplaceAllStringFunc(s, func(jid string) string { return redactID(false, jid) })
+}
+
+// logText is redactText with the bridge's WHATSAPP_LOG_CONTENT, for a log call.
+func logText(s any) string {
+	return redactText(logMessageContent, fmt.Sprint(s))
+}
+
+// privateLogger is the logger the bridge and whatsmeow write through. With
+// content it is l itself. Without it every line goes through redactText, and
+// DEBUG lines are dropped: whatsmeow logs push names and whole stanzas there.
+func privateLogger(l waLog.Logger, withContent bool) waLog.Logger {
+	if withContent {
+		return l
+	}
+	return redactingLogger{l}
+}
+
+type redactingLogger struct{ next waLog.Logger }
+
+func (r redactingLogger) Errorf(msg string, args ...any) {
+	r.next.Errorf("%s", redactText(false, fmt.Sprintf(msg, args...)))
+}
+
+func (r redactingLogger) Warnf(msg string, args ...any) {
+	r.next.Warnf("%s", redactText(false, fmt.Sprintf(msg, args...)))
+}
+
+func (r redactingLogger) Infof(msg string, args ...any) {
+	r.next.Infof("%s", redactText(false, fmt.Sprintf(msg, args...)))
+}
+
+func (r redactingLogger) Debugf(string, ...any) {}
+
+func (r redactingLogger) Sub(module string) waLog.Logger {
+	return redactingLogger{r.next.Sub(module)}
+}
+
+// sendStatusLogLine is the line logged when /api/send answers. Without
+// content a success says "sent": its text names the recipient as the caller
+// wrote it, often a bare number.
+func sendStatusLogLine(withContent, success bool, status string) string {
+	if !withContent {
+		if success {
+			status = "sent"
+		} else {
+			status = redactText(false, status)
+		}
+	}
+	return fmt.Sprintf("← /api/send success=%v status=%q", success, status)
 }

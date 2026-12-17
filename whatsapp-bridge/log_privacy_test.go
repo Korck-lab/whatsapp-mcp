@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // A message's text is the account holder's correspondents' text. With
@@ -198,7 +201,7 @@ func topLevelArgs(call string) string {
 	return b.String()
 }
 
-// A contact or group name on the Corporate WhatsApp is a third party's
+// A contact or group name on a business account is a third party's
 // personal data, as is a phone number. With WHATSAPP_LOG_CONTENT=0 no log line
 // may carry either; unset, the bridge logs as it always did.
 
@@ -225,9 +228,9 @@ func TestNameLineIsSkippedWithoutContent(t *testing.T) {
 // It knows the names the bridge gives a display name (name, pushName,
 // existingName, localName, displayName, convName, groupName) and the whatsmeow
 // fields that hold one (PushName, FullName, FirstName, BusinessName, Name,
-// DisplayName, Subject).
+// DisplayName, Subject) and their protobuf getters (GetPushname, ...).
 func TestNoLogCallPrintsANameDirectly(t *testing.T) {
-	nameArg := regexp.MustCompile(`[(,]\s*(name|pushName|existingName|localName|displayName|convName|groupName|[\w.]+\.(PushName|FullName|FirstName|BusinessName|Name|DisplayName|Subject))\s*[,)]`)
+	nameArg := regexp.MustCompile(`[(,]\s*(name|pushName|existingName|localName|displayName|convName|groupName|[\w.]+\.(Get)?(PushName|Pushname|FullName|FirstName|BusinessName|Name|DisplayName|Subject))\s*[,)]`)
 	for _, bad := range logCallsMatching(t, nameArg) {
 		t.Errorf("logs a name directly: %s", bad)
 	}
@@ -335,5 +338,119 @@ func TestNoLogCallPrintsAPhoneNumberDirectly(t *testing.T) {
 	idArg := regexp.MustCompile(`[(,]\s*(chatJID|rawChatJID|jid|chat|alt|pn|lid|userLID|recipientJID|recipient|sender|fromJID|sourceJID|groupJID|mention|source|req\.ChatJID|req\.CopyFrom|req\.Recipient|info\.JID|v\.JID|payload\.Sender)(\.\w+)?\s*[,)]`)
 	for _, bad := range logCallsMatching(t, idArg) {
 		t.Errorf("logs a JID or number directly: %s", bad)
+	}
+}
+
+func TestIDWithoutContentHidesANumberWithNoUserPart(t *testing.T) {
+	if got := redactID(false, "@"+logTestPhone); strings.Contains(got, "987654321") {
+		t.Fatalf("got %q, want no phone number", got)
+	}
+}
+
+func TestIDWithoutContentGivesOneTagPerNumber(t *testing.T) {
+	plain := redactID(false, logTestPhone+"@s.whatsapp.net")
+	if agent := redactID(false, logTestPhone+".0:3@s.whatsapp.net"); agent != plain {
+		t.Fatalf("an agent and device JID must get the number's tag: %q vs %q", agent, plain)
+	}
+}
+
+// A line built before it is logged - a status, an error, a media path - can
+// hold a number the call-text guards cannot see.
+func TestTextWithoutContentHidesEveryPhoneJID(t *testing.T) {
+	in := "Error decrypting message ABC from " + logTestPhone + ":3@s.whatsapp.net in 120363000000000000@g.us via 123456789012345@lid; " +
+		"store/" + logTestPhone + "@s.whatsapp.net/image.jpg; group " + logTestPhone + "-1600000000@g.us"
+	got := redactText(false, in)
+	if strings.Contains(got, "987654321") {
+		t.Fatalf("got %q, want no phone number", got)
+	}
+	for _, keep := range []string{"Error decrypting message ABC from ", "120363000000000000@g.us", "123456789012345@lid", "/image.jpg"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("got %q, want it to keep %q", got, keep)
+		}
+	}
+	if same := redactText(true, in); same != in {
+		t.Fatalf("with content the text is unchanged, got %q", same)
+	}
+}
+
+type recordedLog struct{ lines *[]string }
+
+func (r recordedLog) Warnf(m string, a ...any) {
+	*r.lines = append(*r.lines, "WARN "+fmt.Sprintf(m, a...))
+}
+func (r recordedLog) Errorf(m string, a ...any) {
+	*r.lines = append(*r.lines, "ERROR "+fmt.Sprintf(m, a...))
+}
+func (r recordedLog) Infof(m string, a ...any) {
+	*r.lines = append(*r.lines, "INFO "+fmt.Sprintf(m, a...))
+}
+func (r recordedLog) Debugf(m string, a ...any) {
+	*r.lines = append(*r.lines, "DEBUG "+fmt.Sprintf(m, a...))
+}
+func (r recordedLog) Sub(string) waLog.Logger { return r }
+
+// whatsmeow logs through the logger the bridge hands it, and its own lines
+// name JIDs ("Error decrypting message %s from %s") and, at DEBUG, push names.
+func TestPrivateLoggerWithoutContentRedactsAndDropsDebug(t *testing.T) {
+	var lines []string
+	l := privateLogger(recordedLog{&lines}, false).Sub("Client")
+	l.Warnf("Error decrypting message %s from %s", "ABC", logTestPhone+":3@s.whatsapp.net")
+	l.Infof("Got %d receipts in %s", 2, "120363000000000000@g.us")
+	l.Debugf("push name of %s is %s", logTestPhone+"@s.whatsapp.net", logTestName)
+	if len(lines) != 2 {
+		t.Fatalf("want the WARN and INFO lines and no DEBUG, got %q", lines)
+	}
+	if strings.Contains(lines[0], "987654321") || !strings.HasPrefix(lines[0], "WARN Error decrypting message ABC from pn#") {
+		t.Errorf("got %q", lines[0])
+	}
+	if lines[1] != "INFO Got 2 receipts in 120363000000000000@g.us" {
+		t.Errorf("got %q", lines[1])
+	}
+}
+
+func TestPrivateLoggerWithContentIsTheSameLogger(t *testing.T) {
+	var lines []string
+	base := recordedLog{&lines}
+	if l := privateLogger(base, true); l != waLog.Logger(base) {
+		t.Fatalf("with content the logger must be the one given, got %T", l)
+	}
+}
+
+// TestEveryLoggerIsPrivate fails when the bridge makes a logger that does not
+// go through privateLogger, so whatsmeow's own lines would bypass
+// WHATSAPP_LOG_CONTENT=0.
+func TestEveryLoggerIsPrivate(t *testing.T) {
+	made := regexp.MustCompile(`waLog\.Stdout\(`)
+	wrapped := regexp.MustCompile(`privateLogger\(waLog\.Stdout\(`)
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m, w := len(made.FindAll(src, -1)), len(wrapped.FindAll(src, -1)); m != w {
+			t.Errorf("%s: %d loggers made, %d through privateLogger", f, m, w)
+		}
+	}
+}
+
+// "Message sent to <recipient>" holds the recipient as the caller wrote it,
+// often a bare number that redactText cannot find.
+func TestSendStatusLineWithoutContentHasNoRecipient(t *testing.T) {
+	if got := sendStatusLogLine(false, true, "Message sent to "+logTestPhone); got != `← /api/send success=true status="sent"` {
+		t.Fatalf("got %q", got)
+	}
+	if got := sendStatusLogLine(false, false, "Error sending message: x to "+logTestPhone+"@s.whatsapp.net"); strings.Contains(got, "987654321") || !strings.Contains(got, "success=false") {
+		t.Fatalf("got %q", got)
+	}
+	want := `← /api/send success=true status="Message sent to ` + logTestPhone + `"`
+	if got := sendStatusLogLine(true, true, "Message sent to "+logTestPhone); got != want {
+		t.Fatalf("with content unchanged: got %q want %q", got, want)
 	}
 }

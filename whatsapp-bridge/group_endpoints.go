@@ -331,7 +331,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 			}
 			avatar, err = fetchProfilePicture(r.Context(), client, sourceJID)
 			if err != nil {
-				fmt.Printf("← /api/group/photo copy_from=%s error=%v\n", logID(sourceJID), err)
+				fmt.Printf("← /api/group/photo copy_from=%s error=%v\n", logID(sourceJID), logText(err))
 				writeGroupError(w, http.StatusBadGateway,
 					fmt.Sprintf("could not read the photo of %s: %v", sourceJID, err))
 				return
