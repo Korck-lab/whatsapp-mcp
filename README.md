@@ -389,11 +389,12 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WEBHOOK_URL`          | `http://localhost:8769/whatsapp/webhook` | Webhook for incoming messages                |
 | `WEBHOOK_ENABLED`      | `true`                                   | Set to `false` to disable outbound webhooks  |
 | `FORWARD_SELF`         | `true`                                   | Forward messages sent by self                |
-| `WHATSAPP_LOG_CONTENT` | `1`                                      | Set to `0` to log a message by its id, chat and time only, never its text or a contact or group name, and a phone number or a LID only as a per-run tag; client DEBUG lines are dropped, and a media upload is logged with no key, URL, path or hash (bridge stdout) |
+| `WHATSAPP_LOG_CONTENT` | `1`                                      | Set to `0` to log a message by its id, chat and time only, never its text or a contact or group name, and a phone number or a LID only as a per-run tag; client DEBUG lines are dropped, and a media upload is logged with no key, URL, path or hash; the first-start REST token and the pairing QR are not printed (bridge stdout) |
 | `WHATSAPP_LOG_LEVEL`   | `DEBUG`                                  | Bridge client log level: `DEBUG`, `INFO`, `WARN` or `ERROR`; an unknown value falls back to `DEBUG` with a warning |
-| `WHATSAPP_CUSTOMER_FILTER` | `0` | Set to `1` to keep only direct chats whose number also talks to the corporate number (see `customer_filter.go`); everything else is dropped before any write and any line that names it |
+| `WHATSAPP_CUSTOMER_FILTER` | `0` | Set to `1` to keep only direct chats whose number also talks to the corporate number or is on the allow-list (see `customer_filter.go`); note-to-self and everything else is dropped before any write and any line that names it |
 | `WHATSAPP_CUSTOMER_FILTER_CORPORATE_DB` | none | The corporate `messages.db`, read only; required with the filter on |
 | `WHATSAPP_CUSTOMER_FILTER_IGNORE_FILE` | `store/customer-filter.ignore` | Numbers to drop even when they pass, one per line |
+| `WHATSAPP_CUSTOMER_FILTER_ALLOW_FILE` | `store/customer-filter.allow` | Numbers to keep with no corporate counterpart, one per line |
 | `WHATSAPP_CUSTOMER_FILTER_STATE_DIR` | `store` | Where the filter keeps its key and dropped list |
 | `WHATSAPP_READ_ONLY` | `0` | Set to `1` to refuse (403) every REST endpoint but health and download; an unknown value stops the bridge |
 | `WHATSAPP_DB_PATH`     | `../whatsapp-bridge/store/messages.db`   | Path to SQLite database                      |

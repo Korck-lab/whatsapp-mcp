@@ -58,23 +58,10 @@ func (f *customerFilter) admitUser(dev *store.Device, user types.JID) bool {
 	if user.Server != types.DefaultUserServer {
 		return false
 	}
-	n := normalNumber(user.User)
-	if n == "" || n == deviceNumber(dev) {
-		return false
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.refresh()
-	if f.ignored[n] {
-		return false
-	}
-	if f.allowed[n] {
-		return true
-	}
-	if lid != "" && f.dropped[f.digest("lid:"+lid)] {
-		return false
-	}
-	return !f.dropped[f.digest("pn:"+n)] && f.corporate[n]
+	keep, _ := f.ruleLocked(normalNumber(user.User), lid, deviceNumber(dev), false)
+	return keep
 }
 
 type filteredContacts struct {

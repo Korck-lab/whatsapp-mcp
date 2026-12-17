@@ -121,7 +121,7 @@ func (f *customerFilter) mergeDropped() error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("customer filter: read dropped list: %w", err)
 	}
 	stamp := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
 	if stamp == f.droppedStamp {
@@ -129,7 +129,7 @@ func (f *customerFilter) mergeDropped() error {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("customer filter: read dropped list: %w", err)
 	}
 	for _, line := range strings.Fields(string(data)) {
 		f.dropped[line] = true
@@ -310,40 +310,51 @@ func (f *customerFilter) admitLocked(chat, lid types.JID, self string) bool {
 	if chat.Server != types.DefaultUserServer {
 		return false // a group, a broadcast, a newsletter: never kept
 	}
-	n := normalNumber(chat.User)
+	keep, remember := f.ruleLocked(normalNumber(chat.User), lid.User, self, true)
+	if remember {
+		f.drop("pn:" + normalNumber(chat.User))
+	}
+	return keep
+}
+
+// ruleLocked is the number part of the rule, shared by the chat gate
+// (admitLocked) and the device-store gate (admitUser). n is the number in
+// normal form; lid is the lid user the chat came as, or empty; self is the
+// account's own number. remember says the drop is for good. With recheck, a
+// number not in the corporate set reads the corporate store again before it
+// is dropped. Called with f.mu held.
+func (f *customerFilter) ruleLocked(n, lid, self string, recheck bool) (keep, remember bool) {
 	if n == "" || n == self {
-		return false
+		return false, false
 	}
 	f.refresh()
 	if f.ignored[n] {
 		// "ignorar" wins, and is not remembered as a drop: removing the mark
 		// lets intake resume.
-		return false
+		return false, false
 	}
 	if f.allowed[n] {
 		// A number Fabrício names is kept from the moment it is listed,
 		// also when it was dropped before.
-		return true
+		return true, false
 	}
 	if f.dropped[f.digest("pn:"+n)] {
-		return false
+		return false, false
 	}
-	if !lid.IsEmpty() && f.dropped[f.digest("lid:"+lid.User)] {
+	if lid != "" && f.dropped[f.digest("lid:"+lid)] {
 		// Dropped once as an unresolved lid: the number it resolves to now
 		// is dropped with it.
-		f.drop("pn:" + n)
-		return false
+		return false, true
 	}
-	if !f.corporate[n] && time.Since(f.loadedAt) > corporateRecheck {
+	if recheck && !f.corporate[n] && time.Since(f.loadedAt) > corporateRecheck {
 		if err := f.reloadCorporate(); err != nil {
 			f.readFailures++
 		}
 	}
 	if !f.corporate[n] {
-		f.drop("pn:" + n)
-		return false
+		return false, true
 	}
-	return true
+	return true, false
 }
 
 // digest is the keyed digest the dropped list holds for a key.
