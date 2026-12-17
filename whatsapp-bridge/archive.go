@@ -65,7 +65,7 @@ func registerArchive(mux *http.ServeMux, auth func(http.HandlerFunc) http.Handle
 			}
 			jid = types.NewJID(raw, types.DefaultUserServer)
 		}
-		fmt.Printf("→ /api/archive from=%q chat=%s archive=%v\n", r.RemoteAddr, jid, *req.Archive)
+		fmt.Printf("→ /api/archive from=%q chat=%s archive=%v\n", r.RemoteAddr, logID(jid), *req.Archive)
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if err := send(ctx, appstate.BuildArchive(jid, *req.Archive, time.Time{}, nil)); err != nil {

@@ -1232,7 +1232,7 @@ func updateChatEphemeralSettingsFromProtocolMessage(messageStore *MessageStore, 
 	}
 
 	if err := messageStore.UpdateChatEphemeralSettings(chatJID, expiration, settingTimestamp); err != nil {
-		logger.Warnf("Failed to update ephemeral settings for %s: %v", chatJID, err)
+		logger.Warnf("Failed to update ephemeral settings for %s: %v", logID(chatJID), err)
 	}
 }
 
@@ -1261,7 +1261,7 @@ func handleMessageRevoke(messageStore *MessageStore, msg *waProto.Message, chatJ
 	}
 	deletedAt := time.Unix(eventTimestamp, 0)
 	if err := messageStore.MarkMessageDeleted(targetID, chatJID, deletedAt); err != nil {
-		logger.Warnf("Failed to mark message %s in %s as deleted: %v", targetID, chatJID, err)
+		logger.Warnf("Failed to mark message %s in %s as deleted: %v", targetID, logID(chatJID), err)
 	}
 }
 
@@ -1290,18 +1290,18 @@ func resolveRecipientJID(client *whatsmeow.Client, recipient string) (types.JID,
 		ctx := context.Background()
 		lid, lidErr := client.Store.LIDs.GetLIDForPN(ctx, recipientJID)
 		if lidErr == nil && !lid.IsEmpty() {
-			fmt.Printf("Resolved %s -> %s (LID)\n", recipientJID, lid)
+			fmt.Printf("Resolved %s -> %s (LID)\n", logID(recipientJID), logID(lid))
 			recipientJID = lid
 		} else {
 			// Cache miss or cache error — ask the WhatsApp server.
 			if lidErr != nil {
-				fmt.Printf("Warning: LID cache lookup failed for %s: %v, falling back to server\n", recipientJID, lidErr)
+				fmt.Printf("Warning: LID cache lookup failed for %s: %v, falling back to server\n", logID(recipientJID), lidErr)
 			}
 			userLID, infoErr := userInfoLID(ctx, client, recipientJID)
 			if infoErr != nil {
-				fmt.Printf("Warning: server LID lookup failed for %s: %v\n", recipientJID, infoErr)
+				fmt.Printf("Warning: server LID lookup failed for %s: %v\n", logID(recipientJID), infoErr)
 			} else if !userLID.IsEmpty() {
-				fmt.Printf("Resolved %s -> %s (LID via server)\n", recipientJID, userLID)
+				fmt.Printf("Resolved %s -> %s (LID via server)\n", logID(recipientJID), logID(userLID))
 				recipientJID = userLID
 			} else if lid, ok := lidFromPresence(ctx, client, recipientJID); ok {
 				// KS-384: GetUserInfo returns no LID for a number that never
@@ -1327,7 +1327,7 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 		if strings.Contains(mention, "@") {
 			parsed, err := types.ParseJID(mention)
 			if err != nil {
-				fmt.Printf("Warning: skipping unparseable mention %q: %v\n", mention, err)
+				fmt.Printf("Warning: skipping unparseable mention %q: %v\n", logID(mention), err)
 				continue
 			}
 			jid = parsed
@@ -1720,18 +1720,18 @@ func resolveLIDChat(client *whatsmeow.Client, chat, senderAlt, recipientAlt type
 	}
 
 	if !alt.IsEmpty() {
-		fmt.Printf("Resolved LID chat %s -> %s (from message alt)\n", chat, alt)
+		fmt.Printf("Resolved LID chat %s -> %s (from message alt)\n", logID(chat), logID(alt))
 		return alt
 	}
 
 	// Fallback: query the whatsmeow LID-PN mapping store.
 	pn, err := client.Store.LIDs.GetPNForLID(context.Background(), chat)
 	if err == nil && !pn.IsEmpty() {
-		fmt.Printf("Resolved LID chat %s -> %s (from LID store)\n", chat, pn.ToNonAD())
+		fmt.Printf("Resolved LID chat %s -> %s (from LID store)\n", logID(chat), logID(pn.ToNonAD()))
 		return pn.ToNonAD()
 	}
 
-	fmt.Printf("Warning: could not resolve LID chat %s to phone JID\n", chat)
+	fmt.Printf("Warning: could not resolve LID chat %s to phone JID\n", logID(chat))
 	return chat
 }
 
@@ -1883,7 +1883,7 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	// to outgoing-message logic.
 	if backfill := extractChatEphemeralFromMessage(msg.Message); backfill.SettingTimestamp != 0 {
 		if err := messageStore.UpdateChatEphemeralSettings(chatJID, backfill.Expiration, backfill.SettingTimestamp); err != nil {
-			logger.Warnf("Failed to backfill ephemeral settings for %s: %v", chatJID, err)
+			logger.Warnf("Failed to backfill ephemeral settings for %s: %v", logID(chatJID), err)
 		}
 	}
 
@@ -2199,7 +2199,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 		return false, "", "", "", fmt.Errorf("incomplete media information for download")
 	}
 
-	fmt.Printf("Attempting to download media for message %s in chat %s...\n", messageID, chatJID)
+	fmt.Printf("Attempting to download media for message %s in chat %s...\n", messageID, logID(chatJID))
 
 	// Extract direct path from URL
 	directPath := extractDirectPathFromURL(url)
@@ -2357,7 +2357,7 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		// Avoid logging req.Message verbatim — it's user content and may
 		// contain secrets the user pasted into a chat.
 		fmt.Printf("→ /api/send recipient=%q message_len=%d has_media=%v\n",
-			req.Recipient, len(req.Message), resolvedMediaPath != "")
+			logID(req.Recipient), len(req.Message), resolvedMediaPath != "")
 
 		// Send the message
 		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions)
@@ -2481,7 +2481,7 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		}
 		if err := messageStore.MarkChatRead(req.ChatJID, localReadAt); err != nil {
 			// Receipt already sent; log but still report success to the caller.
-			fmt.Printf("Warning: failed to persist local read marker for %s: %v\n", req.ChatJID, err)
+			fmt.Printf("Warning: failed to persist local read marker for %s: %v\n", logID(req.ChatJID), err)
 		}
 
 		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: true, Message: "Messages marked as read"})
@@ -2570,7 +2570,7 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		}
 
 		// Log download request for debugging
-		fmt.Printf("📥 Download request: message_id=%s chat_jid=%s\n", req.MessageID, req.ChatJID)
+		fmt.Printf("📥 Download request: message_id=%s chat_jid=%s\n", req.MessageID, logID(req.ChatJID))
 
 		// Download the media
 		success, mediaType, filename, path, err := downloadMedia(client, messageStore, req.MessageID, req.ChatJID)
@@ -2906,12 +2906,12 @@ func main() {
 					ids[i] = string(id)
 				}
 				if ts, ok, err := messageStore.MaxMessageTimestamp(chatJID, ids); err != nil {
-					logger.Warnf("Failed to look up read receipt message times for %s: %v", chatJID, err)
+					logger.Warnf("Failed to look up read receipt message times for %s: %v", logID(chatJID), err)
 				} else if ok {
 					readAt = ts
 				}
 				if err := messageStore.MarkChatRead(chatJID, readAt); err != nil {
-					logger.Warnf("Failed to mark chat %s read: %v", chatJID, err)
+					logger.Warnf("Failed to mark chat %s read: %v", logID(chatJID), err)
 				}
 			}
 
@@ -2922,7 +2922,7 @@ func main() {
 					expiration = v.Ephemeral.DisappearingTimer
 				}
 				if err := messageStore.UpdateChatEphemeralSettings(v.JID.String(), expiration, v.Timestamp.Unix()); err != nil {
-					logger.Warnf("Failed to store group ephemeral settings for %s: %v", v.JID, err)
+					logger.Warnf("Failed to store group ephemeral settings for %s: %v", logID(v.JID), err)
 				}
 			}
 
@@ -3240,7 +3240,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 
 	if jid.Server == "g.us" {
 		// This is a group chat
-		logger.Infof("Getting name for group: %s", chatJID)
+		logger.Infof("Getting name for group: %s", logID(chatJID))
 
 		// Use conversation data if provided (from history sync)
 		if conversation != nil {
@@ -3289,7 +3289,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 		}
 	} else {
 		// This is an individual contact
-		logger.Infof("Getting name for contact: %s", chatJID)
+		logger.Infof("Getting name for contact: %s", logID(chatJID))
 
 		// Use contact info (full name)
 		contact, err := client.Store.Contacts.GetContact(context.Background(), jid)
@@ -3341,7 +3341,7 @@ func lookupLocalContactName(client *whatsmeow.Client, messageStore *MessageStore
 		return localName
 	}
 	if err != sql.ErrNoRows && !strings.Contains(err.Error(), "no such table: whatsmeow_contacts") {
-		logger.Warnf("Failed to query local contact name for %s: %v", chatJID, err)
+		logger.Warnf("Failed to query local contact name for %s: %v", logID(chatJID), err)
 	}
 	return ""
 }
@@ -3399,7 +3399,7 @@ func handleCallOffer(client *whatsmeow.Client, messageStore *MessageStore, meta 
 		direction = "outgoing"
 	}
 	logger.Infof("%s %s: id=%s type=%s from=%s chat=%s",
-		kind, direction, meta.CallID, callType, fromJID, chatJID)
+		kind, direction, meta.CallID, callType, logID(fromJID), logID(chatJID))
 }
 
 func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, historySync *events.HistorySync, logger waLog.Logger) {
@@ -3425,7 +3425,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 		// Try to parse the JID
 		jid, err := types.ParseJID(rawChatJID)
 		if err != nil {
-			logger.Warnf("Failed to parse JID %s: %v", rawChatJID, err)
+			logger.Warnf("Failed to parse JID %s: %v", logID(rawChatJID), err)
 			continue
 		}
 
@@ -3463,7 +3463,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				conversation.GetUnreadCount() == 0 &&
 				!conversation.GetMarkedAsUnread() {
 				if err := messageStore.MarkChatRead(chatJID, timestamp); err != nil {
-					logger.Warnf("Failed to backfill read state for %s: %v", chatJID, err)
+					logger.Warnf("Failed to backfill read state for %s: %v", logID(chatJID), err)
 				}
 			}
 			if err := messageStore.UpdateChatEphemeralSettings(
@@ -3471,7 +3471,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				conversation.GetEphemeralExpiration(),
 				conversation.GetEphemeralSettingTimestamp(),
 			); err != nil {
-				logger.Warnf("Failed to store history sync ephemeral settings for %s: %v", chatJID, err)
+				logger.Warnf("Failed to store history sync ephemeral settings for %s: %v", logID(chatJID), err)
 			}
 
 			// Store messages
@@ -3760,7 +3760,7 @@ func lidFromPresence(ctx context.Context, client *whatsmeow.Client, pn types.JID
 	defer cancel()
 	res, err := presenceLookup(ctx, client, []string{pn.User})
 	if err != nil {
-		fmt.Printf("Warning: presence lookup failed for %s: %v\n", pn, err)
+		fmt.Printf("Warning: presence lookup failed for %s: %v\n", logID(pn), err)
 		return types.JID{}, false
 	}
 	for _, r := range res {
@@ -3772,9 +3772,9 @@ func lidFromPresence(ctx context.Context, client *whatsmeow.Client, pn types.JID
 			return types.JID{}, false
 		}
 		if perr := client.Store.LIDs.PutLIDMapping(ctx, jid, pn); perr != nil {
-			fmt.Printf("Warning: could not cache %s -> %s: %v\n", pn, jid, perr)
+			fmt.Printf("Warning: could not cache %s -> %s: %v\n", logID(pn), logID(jid), perr)
 		}
-		fmt.Printf("Resolved %s -> %s (LID via presence lookup)\n", pn, jid)
+		fmt.Printf("Resolved %s -> %s (LID via presence lookup)\n", logID(pn), logID(jid))
 		return jid, true
 	}
 	return types.JID{}, false

@@ -263,3 +263,77 @@ func logCallsMatching(t *testing.T, arg *regexp.Regexp) []string {
 	}
 	return found
 }
+
+const logTestPhone = "5511987654321"
+
+func TestIDWithContentIsUnchanged(t *testing.T) {
+	for _, id := range []string{logTestPhone + "@s.whatsapp.net", logTestPhone, "120363000000000000@g.us"} {
+		if got := redactID(true, id); got != id {
+			t.Fatalf("redactID(true, %q) = %q, want it unchanged", id, got)
+		}
+	}
+}
+
+// Without content a phone number never reaches the log: a user JID, a JID
+// with a device, a bare number, and an old group id that holds its creator's
+// number. Each becomes a tag that stays the same within the run, so two
+// lines about one chat can still be matched.
+func TestIDWithoutContentHidesThePhoneNumber(t *testing.T) {
+	for _, id := range []string{
+		logTestPhone + "@s.whatsapp.net",
+		logTestPhone + ":12@s.whatsapp.net",
+		logTestPhone,
+		"+" + logTestPhone,
+		logTestPhone + "-1600000000@g.us",
+	} {
+		got := redactID(false, id)
+		if strings.Contains(got, "987654321") || got == "" {
+			t.Errorf("redactID(false, %q) = %q, want no phone number and a tag", id, got)
+		}
+		if again := redactID(false, id); again != got {
+			t.Errorf("redactID(false, %q) is not stable: %q then %q", id, got, again)
+		}
+	}
+	if redactID(false, "5511000000001@s.whatsapp.net") == redactID(false, "5511000000002@s.whatsapp.net") {
+		t.Error("two numbers must get two tags")
+	}
+	if got, want := redactID(false, logTestPhone+"@s.whatsapp.net"), "@s.whatsapp.net"; !strings.HasSuffix(got, want) {
+		t.Errorf("the server stays readable: got %q", got)
+	}
+}
+
+// An id that is not a phone number stays as it is: a group, a LID, a
+// broadcast list, and nothing.
+func TestIDWithoutContentKeepsIdsThatAreNotPhoneNumbers(t *testing.T) {
+	for _, id := range []string{"120363000000000000@g.us", "123456789012345@lid", "status@broadcast", ""} {
+		if got := redactID(false, id); got != id {
+			t.Errorf("redactID(false, %q) = %q, want it unchanged", id, got)
+		}
+	}
+}
+
+func TestMessageLinesWithoutContentHideADirectChatsNumber(t *testing.T) {
+	dm := logTestPhone + "@s.whatsapp.net"
+	for _, got := range []string{
+		storedMessageLogLine(false, logTestTime, "MSGID1", logTestPhone, dm, "", "", logTestSecret),
+		receivedMessageLogLine(false, "2026-12-17 09:30:00", "←", "MSGID1", logTestPhone, dm, "", "", logTestSecret),
+	} {
+		if strings.Contains(got, "987654321") || !strings.Contains(got, "id=MSGID1") {
+			t.Errorf("want the message id and no phone number, got %q", got)
+		}
+	}
+}
+
+// TestNoLogCallPrintsAPhoneNumberDirectly fails when a log or print call
+// passes a JID or a phone number itself, so WHATSAPP_LOG_CONTENT=0 cannot
+// hold it back. An id goes to the log only through logID.
+//
+// Limit: it reads the call text. It knows the names the bridge gives a JID
+// or a number (chatJID, jid, sender, recipientJID, pn, ...). An error value
+// that quotes a JID passes it.
+func TestNoLogCallPrintsAPhoneNumberDirectly(t *testing.T) {
+	idArg := regexp.MustCompile(`[(,]\s*(chatJID|rawChatJID|jid|chat|alt|pn|lid|userLID|recipientJID|recipient|sender|fromJID|sourceJID|groupJID|mention|source|req\.ChatJID|req\.CopyFrom|req\.Recipient|info\.JID|v\.JID|payload\.Sender)(\.\w+)?\s*[,)]`)
+	for _, bad := range logCallsMatching(t, idArg) {
+		t.Errorf("logs a JID or number directly: %s", bad)
+	}
+}

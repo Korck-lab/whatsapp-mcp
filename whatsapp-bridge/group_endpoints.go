@@ -199,7 +199,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 			return
 		}
 
-		fmt.Printf("← /api/group/create jid=%s\n", info.JID)
+		fmt.Printf("← /api/group/create jid=%s\n", logID(info.JID))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(GroupCreateResponse{
 			JID:  info.JID.String(),
@@ -250,7 +250,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 		}
 
 		fmt.Printf("→ /api/group/participants jid=%s action=%s participants=%d\n",
-			groupJID, action, len(participants))
+			logID(groupJID), action, len(participants))
 
 		changed, err := client.UpdateGroupParticipants(r.Context(), groupJID, participants, action)
 		if err != nil {
@@ -313,7 +313,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 		}
 
 		var avatar []byte
-		source := ""
+		source, sourceForLog := "", ""
 		if hasBytes {
 			avatar, err = base64.StdEncoding.DecodeString(strings.TrimSpace(req.ImageBase64))
 			if err != nil {
@@ -322,6 +322,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 				return
 			}
 			source = "image_base64"
+			sourceForLog = source
 		} else {
 			sourceJID, sErr := parseCopyFromJID(req.CopyFrom)
 			if sErr != nil {
@@ -330,12 +331,13 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 			}
 			avatar, err = fetchProfilePicture(r.Context(), client, sourceJID)
 			if err != nil {
-				fmt.Printf("← /api/group/photo copy_from=%s error=%v\n", sourceJID, err)
+				fmt.Printf("← /api/group/photo copy_from=%s error=%v\n", logID(sourceJID), err)
 				writeGroupError(w, http.StatusBadGateway,
 					fmt.Sprintf("could not read the photo of %s: %v", sourceJID, err))
 				return
 			}
 			source = "copy_from:" + sourceJID.String()
+			sourceForLog = "copy_from:" + logID(sourceJID)
 		}
 
 		// WhatsApp rejects non-JPEG avatars with ErrInvalidImageFormat.
@@ -346,7 +348,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 			return
 		}
 
-		fmt.Printf("→ /api/group/photo jid=%s source=%s bytes=%d\n", groupJID, source, len(avatar))
+		fmt.Printf("→ /api/group/photo jid=%s source=%s bytes=%d\n", logID(groupJID), sourceForLog, len(avatar))
 
 		pictureID, err := client.SetGroupPhoto(r.Context(), groupJID, avatar)
 		if err != nil {
@@ -355,7 +357,7 @@ func registerGroupEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http
 			return
 		}
 
-		fmt.Printf("← /api/group/photo jid=%s picture_id=%s\n", groupJID, pictureID)
+		fmt.Printf("← /api/group/photo jid=%s picture_id=%s\n", logID(groupJID), pictureID)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(GroupPhotoResponse{
 			JID:       groupJID.String(),
