@@ -140,10 +140,6 @@ func redactID(withContent bool, id string) string {
 	if !strings.ContainsAny(id, "0123456789") {
 		return id
 	}
-	// One tag per number: cut the agent and device parts ("<n>.0:3").
-	if cut := strings.IndexAny(user, ".:"); cut >= 0 {
-		user = user[:cut]
-	}
 	if user == "" { // "@<number>": the digits are all on the right
 		user, server = server, ""
 	}
@@ -171,20 +167,35 @@ func logID(id any) string {
 	return redactID(logMessageContent, fmt.Sprint(id))
 }
 
-// phoneJIDInText finds a person's JID inside a longer text: a phone or LID
-// user JID with its agent and device parts, and an old "<number>-<time>@g.us"
-// group. "hosted.lid" comes before "hosted", or a LID is read as a phone.
-var phoneJIDInText = regexp.MustCompile(`\+?\d[\d.:]*@(?:s\.whatsapp\.net|c\.us|hosted\.lid|hosted|lid)\b|\d+-\d+@g\.us\b`)
+// personIDInText finds the ids whatsmeow and the bridge write for a person
+// inside a longer text: any "<digits>@<server>" JID (redactID keeps a group,
+// a broadcast list and a newsletter, and tags the rest), and a Signal address,
+// which has no "@": "<pn>", "<lid>_1", "<pn>_128", "<lid>_129", each maybe with
+// ":<device>". A bare run of fewer than 10 digits is a time, a count or a size.
+var personIDInText = regexp.MustCompile(`\+?\d[\d.:_-]*@[a-z](?:[a-z.]*[a-z])?|\b\d{10,}(?:_\d+)?(?::\d+)?\b`)
 
-// redactText is redactID for every phone-number and LID JID inside a text that was
-// built before it is logged: a status, an error, a media path under
-// store/<chat JID>/. With content it is unchanged. A bare number in free text
-// is not found: it cannot be told from a timestamp or an id.
+// lidAgents are the Signal address agents of a LID: LIDDomain and
+// HostedLIDDomain in whatsmeow's types.
+var lidAgents = map[string]bool{"1": true, "129": true}
+
+// redactText is redactID for every person id inside a text that was built
+// before it is logged: a status, an error, a media path under store/<chat
+// JID>/, a whatsmeow line. With content it is unchanged.
 func redactText(withContent bool, s string) string {
 	if withContent {
 		return s
 	}
-	return phoneJIDInText.ReplaceAllStringFunc(s, func(jid string) string { return redactID(false, jid) })
+	return personIDInText.ReplaceAllStringFunc(s, func(id string) string {
+		if strings.Contains(id, "@") {
+			return redactID(false, id)
+		}
+		user, _, _ := strings.Cut(id, ":")
+		user, agent, _ := strings.Cut(user, "_")
+		if lidAgents[agent] {
+			return idTag("lid#", user)
+		}
+		return idTag("pn#", user)
+	})
 }
 
 // logText is redactText with the bridge's WHATSAPP_LOG_CONTENT, for a log call.

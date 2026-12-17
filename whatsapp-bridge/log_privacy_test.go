@@ -241,12 +241,17 @@ func TestNoLogCallPrintsANameDirectly(t *testing.T) {
 // handed to a log_privacy.go helper does not count.
 func logCallsMatching(t *testing.T, arg *regexp.Regexp) []string {
 	t.Helper()
-	return callsMatching(t, regexp.MustCompile(`\b(fmt\.Print(f|ln)?|log\.Print(f|ln)?|logger\.(Infof|Debugf|Warnf|Errorf))\(`), arg)
+	return callsMatching(t, logCall, arg)
 }
 
 // printCall is a print that writes to stdout as it is: privateLogger does not
-// see it.
-var printCall = regexp.MustCompile(`\b(fmt\.Print(f|ln)?|log\.Print(f|ln)?)\(`)
+// see it. logCall is a print or a call on the bridge's logger.
+const printCallNames = `fmt\.Print(f|ln)?|log\.Print(f|ln)?`
+
+var (
+	printCall = regexp.MustCompile(`\b(` + printCallNames + `)\(`)
+	logCall   = regexp.MustCompile(`\b(` + printCallNames + `|logger\.(Infof|Debugf|Warnf|Errorf))\(`)
+)
 
 func callsMatching(t *testing.T, logCall, arg *regexp.Regexp) []string {
 	t.Helper()
@@ -343,7 +348,7 @@ func TestIDWithoutContentHidesALID(t *testing.T) {
 
 // An id that is not a person stays as it is: a group, a broadcast list, a
 // newsletter, and nothing.
-func TestIDWithoutContentKeepsIdsThatAreNotPhoneNumbers(t *testing.T) {
+func TestIDWithoutContentKeepsIdsThatAreNotAPerson(t *testing.T) {
 	for _, id := range []string{"120363000000000000@g.us", "status@broadcast", "120363000000000001@newsletter", ""} {
 		if got := redactID(false, id); got != id {
 			t.Errorf("redactID(false, %q) = %q, want it unchanged", id, got)
@@ -382,7 +387,7 @@ func TestNoLogCallPrintsAPhoneNumberDirectly(t *testing.T) {
 // a phone or LID JID ("... for <lid>@lid: ..."), so it goes to the log only
 // through logText. logger.* calls are left out: privateLogger redacts them.
 func TestNoPrintCallPrintsAnErrorDirectly(t *testing.T) {
-	errArg := regexp.MustCompile(`[(,]\s*(err|\w+Err)(\.Error\(\))?\s*[,)]`)
+	errArg := regexp.MustCompile(`[(,]\s*(e|err\w*|\w+Err|\w+Error)(\.Error\(\))?\s*[,)]`)
 	for _, bad := range callsMatching(t, printCall, errArg) {
 		t.Errorf("prints an error directly: %s", bad)
 	}
@@ -426,7 +431,7 @@ func TestTextWithoutContentHidesEveryPhoneJID(t *testing.T) {
 // Every server a person's JID can carry, with and without a device, inside a
 // built text: none of its digits and no "@lid" may stay.
 func TestTextWithoutContentHidesEveryUserJIDServer(t *testing.T) {
-	for _, server := range []string{"s.whatsapp.net", "c.us", "hosted", "lid", "hosted.lid"} {
+	for _, server := range []string{"s.whatsapp.net", "c.us", "hosted", "lid", "hosted.lid", "msgr", "interop"} {
 		for _, user := range []string{logTestLID, logTestLID + ":7", logTestLID + ".0:7"} {
 			in := "Unavailable message ABC from " + user + "@" + server + " in 120363000000000000@g.us (type: \"\")"
 			got := redactText(false, in)
@@ -440,6 +445,30 @@ func TestTextWithoutContentHidesEveryUserJIDServer(t *testing.T) {
 				t.Errorf("redactText(false, %q) = %q, want a lid# tag for a LID and only for it", in, got)
 			}
 		}
+	}
+}
+
+// whatsmeow names a person by Signal address too, with no "@": "<pn>",
+// "<lid>_1", "<pn>_128", "<lid>_129", each maybe with ":<device>" (store.go
+// "Migrated %d sessions ... from %s to %s", send.go "no session with %s").
+// Without content each becomes the tag its JID gets; a date, a time, a short
+// number, a group and a hex id stay.
+func TestTextWithoutContentHidesSignalAddresses(t *testing.T) {
+	pn := strings.TrimSuffix(redactID(false, logTestPhone+"@s.whatsapp.net"), "@s.whatsapp.net")
+	lid := redactID(false, logTestLID+"@lid")
+	for in, want := range map[string]string{
+		"from " + logTestPhone + " to " + logTestLID + "_1":            "from " + pn + " to " + lid,
+		"no session with " + logTestLID + "_1:0":                       "no session with " + lid,
+		"no session with " + logTestPhone + ":3":                       "no session with " + pn,
+		"hosted " + logTestPhone + "_128 and " + logTestLID + "_129:2": "hosted " + pn + " and " + lid,
+	} {
+		if got := redactText(false, in); got != want {
+			t.Errorf("redactText(false, %q) = %q, want %q", in, got, want)
+		}
+	}
+	keep := "at 2026-12-17 09:30:00 attempt 2/3 id=3EB0123456789012345 in 120363000000000000@g.us size 1024"
+	if got := redactText(false, keep); got != keep {
+		t.Errorf("redactText(false, %q) = %q, want it unchanged", keep, got)
 	}
 }
 
@@ -487,6 +516,18 @@ func TestPrivateLoggerWithoutContentHidesALIDSender(t *testing.T) {
 	if len(lines) != 1 || strings.Contains(lines[0], "456789012") || strings.Contains(lines[0], "@lid") ||
 		!strings.HasPrefix(lines[0], "WARN Unavailable message ABC from lid#") {
 		t.Fatalf("got %q, want the line with a lid# tag and no LID", lines)
+	}
+}
+
+// whatsmeow's store logs a PN-to-LID session move at INFO with both Signal
+// addresses (store/sqlstore/store.go "Migrated %d sessions ...").
+func TestPrivateLoggerWithoutContentHidesSignalAddresses(t *testing.T) {
+	var lines []string
+	l := privateLogger(recordedLog{&lines}, false).Sub("Database")
+	l.Infof("Migrated %d sessions, %d identity keys and %d sender keys from %s to %s", 1, 1, 0, logTestPhone, logTestLID+"_1")
+	if len(lines) != 1 || strings.Contains(lines[0], "987654321") || strings.Contains(lines[0], "456789012") ||
+		!strings.Contains(lines[0], "from pn#") || !strings.Contains(lines[0], " to lid#") {
+		t.Fatalf("got %q, want both addresses as tags", lines)
 	}
 }
 
