@@ -21,8 +21,14 @@ import (
 // fakeQRSocket stands in for *whatsmeow.Client. Each GetQRChannel call takes
 // the next scripted channel; with none left it hands out one that never
 // yields, which is the four-day hang.
+//
+// Like whatsmeow, each GetQRChannel registers a QR listener that a Disconnect
+// does not remove. A listener left from an earlier attempt has a cancelled
+// context, and on the next socket's first QR event it closes that socket. The
+// fake models that as a Connect that fails while a stale listener is there.
 type fakeQRSocket struct {
 	mu          sync.Mutex
+	listeners   int
 	channels    []chan whatsmeow.QRChannelItem
 	getErr      error
 	connErr     error
@@ -37,6 +43,7 @@ func (f *fakeQRSocket) GetQRChannel(_ context.Context) (<-chan whatsmeow.QRChann
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
+	f.listeners++
 	if len(f.channels) == 0 {
 		return make(chan whatsmeow.QRChannelItem), nil
 	}
@@ -45,12 +52,21 @@ func (f *fakeQRSocket) GetQRChannel(_ context.Context) (<-chan whatsmeow.QRChann
 	return ch, nil
 }
 
+func (f *fakeQRSocket) dropQRListeners() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listeners = 0
+}
+
 func (f *fakeQRSocket) Connect() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.connects++
 	if f.connErr != nil {
 		return f.connErr
+	}
+	if f.listeners > 1 {
+		return errors.New("a stale QR listener closed the socket")
 	}
 	f.connected = true
 	return nil
@@ -292,5 +308,22 @@ func TestEnsureFreshRecyclesAStaleSocket(t *testing.T) {
 	}
 	if c, d := sock.counts(); c != 2 || d != 1 {
 		t.Fatalf("connects, disconnects = %d, %d; want the stale socket closed and a new one", c, d)
+	}
+}
+
+// A recycle asked of a socket that then ended on its own must not end the
+// next socket before its first code.
+func TestPairingAttemptIgnoresARecycleBeforeItsFirstCode(t *testing.T) {
+	ch := make(chan whatsmeow.QRChannelItem)
+	sock := &fakeQRSocket{channels: []chan whatsmeow.QRChannelItem{ch}}
+	loop := newTestLoop(sock, &logLines{})
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		signal1(loop.recycle) // late, from an earlier socket
+		time.Sleep(20 * time.Millisecond)
+		ch <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@c"}
+	}()
+	if got := loop.attempt(context.Background(), 1); got != "bounded" {
+		t.Fatalf("outcome = %q, want bounded: the late recycle ended a socket before its first code", got)
 	}
 }

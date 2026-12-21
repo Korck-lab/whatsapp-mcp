@@ -2937,7 +2937,7 @@ func main() {
 	reconnectChan := make(chan bool, 1)
 
 	// Setup event handling for messages and history sync
-	client.AddEventHandler(func(evt interface{}) {
+	bridgeHandler := func(evt interface{}) {
 		switch v := evt.(type) {
 		case *events.Message:
 			// Process regular messages
@@ -3066,7 +3066,8 @@ func main() {
 		case *events.ClientOutdated:
 			logger.Errorf("❌ Client outdated - please update whatsmeow library")
 		}
-	})
+	}
+	client.AddEventHandler(bridgeHandler)
 
 	// Add connection retry logic
 	maxRetries := 3
@@ -3078,7 +3079,7 @@ func main() {
 	var loop *pairingLoop
 	if client.Store.ID == nil {
 		qrCodeShown := false
-		loop = newPairingLoop(client, pairingLoopConfig{
+		loop = newPairingLoop(bridgeQRSocket{Client: client, handler: bridgeHandler}, pairingLoopConfig{
 			bound:    pairingAttemptBound,
 			pause:    pairingAttemptPause,
 			freshFor: pairPhoneFreshFor,
@@ -3128,7 +3129,7 @@ func main() {
 			limit = 0 // no limit: a remote person is waiting
 		}
 		if !loop.run(context.Background(), limit) {
-			logger.Errorf("Pairing failed after %d attempts", limit)
+			logger.Errorf("Pairing failed: no attempt paired")
 			return
 		}
 		fmt.Println("\nSuccessfully connected and authenticated!")

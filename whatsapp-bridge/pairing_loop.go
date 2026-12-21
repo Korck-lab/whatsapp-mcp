@@ -11,7 +11,10 @@ package main
 //
 // So each attempt here is bounded on its own clock, logs one line when it
 // starts and one when it ends, and closes its socket on any end but success,
-// so the next attempt opens a fresh one.
+// so the next attempt opens a fresh one. It also drops its QR listener: a
+// Disconnect does not remove it, and a listener left from an ended attempt
+// has a cancelled context, so on the next socket's first QR event it would
+// close that socket.
 
 import (
 	"context"
@@ -23,12 +26,28 @@ import (
 )
 
 // qrSocket is what the pairing loop needs from the WhatsApp client.
-// *whatsmeow.Client has it.
+// bridgeQRSocket adapts *whatsmeow.Client to it.
 type qrSocket interface {
 	GetQRChannel(ctx context.Context) (<-chan whatsmeow.QRChannelItem, error)
 	Connect() error
 	Disconnect()
 	IsConnected() bool
+	// dropQRListeners removes every QR listener that GetQRChannel left.
+	dropQRListeners()
+}
+
+// bridgeQRSocket is the WhatsApp client with the bridge's own event
+// handler. whatsmeow does not expose a QR listener's id, so dropQRListeners
+// removes every handler and adds the bridge's own back. It runs only between
+// two attempts, on a closed and unpaired socket.
+type bridgeQRSocket struct {
+	*whatsmeow.Client
+	handler whatsmeow.EventHandler
+}
+
+func (b bridgeQRSocket) dropQRListeners() {
+	b.Client.RemoveEventHandlers()
+	b.Client.AddEventHandler(b.handler)
 }
 
 // The bridge's settings. whatsmeow closes a login socket when its QR codes
@@ -128,6 +147,7 @@ func (l *pairingLoop) ensureFresh(ctx context.Context) error {
 		select {
 		case <-next:
 		case <-ctx.Done():
+			l.cfg.logf("Pair-phone: no live WhatsApp socket in time (503)")
 			return errSocketNotLive
 		}
 	}
@@ -149,6 +169,7 @@ func (l *pairingLoop) attempt(ctx context.Context, n int) (outcome string) {
 		l.setLive(false)
 		if outcome != "success" {
 			l.sock.Disconnect()
+			l.sock.dropQRListeners()
 			l.cfg.onEnd()
 		}
 	}()
@@ -162,6 +183,7 @@ func (l *pairingLoop) attempt(ctx context.Context, n int) (outcome string) {
 		l.cfg.logf("Pairing attempt %d: connect failed: %v", n, err)
 		return "connect-error"
 	}
+	sawCode := false
 	for {
 		select {
 		case evt, ok := <-ch:
@@ -172,6 +194,7 @@ func (l *pairingLoop) attempt(ctx context.Context, n int) (outcome string) {
 			case whatsmeow.QRChannelEventCode:
 				l.cfg.onCode(evt.Code)
 				l.setLive(true)
+				sawCode = true
 			case whatsmeow.QRChannelSuccess.Event:
 				return "success"
 			case whatsmeow.QRChannelEventPasskeyRequest, whatsmeow.QRChannelEventPasskeyResponse:
@@ -180,6 +203,10 @@ func (l *pairingLoop) attempt(ctx context.Context, n int) (outcome string) {
 				return evt.Event
 			}
 		case <-l.recycle:
+			if !sawCode {
+				// asked of an earlier socket, which ended on its own
+				continue
+			}
 			return "recycled"
 		case <-actx.Done():
 			if ctx.Err() != nil {
