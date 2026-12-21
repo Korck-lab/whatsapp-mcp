@@ -3068,12 +3068,36 @@ func main() {
 		}
 	})
 
-	// Create channel to track connection success
-	connected := make(chan bool, 1)
-
 	// Add connection retry logic
 	maxRetries := 3
-	var connErr error
+
+	// VBM-046: an unpaired bridge pairs through pairingLoop (pairing_loop.go):
+	// each attempt bounded, a log line per attempt, a fresh socket after any
+	// end. The pairing listener's phone code waits on the same loop for a
+	// live socket.
+	var loop *pairingLoop
+	if client.Store.ID == nil {
+		qrCodeShown := false
+		loop = newPairingLoop(client, pairingLoopConfig{
+			bound:    pairingAttemptBound,
+			pause:    pairingAttemptPause,
+			freshFor: pairPhoneFreshFor,
+			logf:     logger.Infof,
+			onCode: func(code string) {
+				if err := pairCfg.qr.write(code); err != nil {
+					logger.Errorf("Failed to write WHATSAPP_QR_FILE: %v", err)
+				}
+				if !qrCodeShown {
+					writePairingQR(os.Stdout, code, logMessageContent)
+					qrCodeShown = true
+				}
+			},
+			onEnd: func() {
+				pairCfg.qr.remove() // a code from a closed socket is dead
+				qrCodeShown = false
+			},
+		})
+	}
 
 	// VBM-010: with a pairing flag set, the bridge waits for a remote person,
 	// so it keeps offering fresh QR codes instead of exiting after 3 rounds,
@@ -3093,99 +3117,37 @@ func main() {
 			}
 		}()
 		if pairCfg.apiPort != 0 {
-			startPairingServer(clientPairTarget{client}, pairCfg, bridgeToken, logger)
+			startPairingServer(clientPairTarget{c: client, loop: loop}, pairCfg, bridgeToken, logger)
 		}
 	}
 
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		logger.Infof("Connection attempt %d/%d...", attempt, maxRetries)
-
-		// Connect to WhatsApp
-		if client.Store.ID == nil {
-			// No ID stored, this is a new client, need to pair with phone
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-			if pairCfg.qr.path != "" {
-				pairCfg.qr.remove() // a code from a closed socket is dead
-			}
-
-			qrChan, connErr := client.GetQRChannel(ctx)
-			if connErr != nil {
-				logger.Errorf("Failed to get QR channel: %v", connErr)
+	if loop != nil {
+		// No ID stored: this is a new client, to pair with a phone.
+		limit := maxRetries
+		if pairCfg.enabled() {
+			limit = 0 // no limit: a remote person is waiting
+		}
+		if !loop.run(context.Background(), limit) {
+			logger.Errorf("Pairing failed after %d attempts", limit)
+			return
+		}
+		fmt.Println("\nSuccessfully connected and authenticated!")
+	} else {
+		// Already logged in, just connect
+		for attempt := 1; attempt <= maxRetries; attempt++ {
+			logger.Infof("Connection attempt %d...", attempt)
+			if err := client.Connect(); err != nil {
+				logger.Errorf("Failed to connect (attempt %d): %v", attempt, err)
 				if attempt == maxRetries {
 					return
 				}
 				time.Sleep(5 * time.Second)
 				continue
 			}
-
-			connErr = client.Connect()
-			if connErr != nil {
-				logger.Errorf("Failed to connect (attempt %d): %v", attempt, connErr)
-				if attempt == maxRetries {
-					return
-				}
-				time.Sleep(5 * time.Second)
-				continue
-			}
-
-			// Print QR code for pairing with phone
-			qrCodeShown := false
-			for evt := range qrChan {
-				if evt.Event == "code" {
-					if err := pairCfg.qr.write(evt.Code); err != nil {
-						logger.Errorf("Failed to write WHATSAPP_QR_FILE: %v", err)
-					}
-					if !qrCodeShown {
-						writePairingQR(os.Stdout, evt.Code, logMessageContent)
-						qrCodeShown = true
-					}
-				} else if evt.Event == "success" {
-					connected <- true
-					break
-				} else if evt.Event == "timeout" {
-					logger.Warnf("QR code timed out")
-					if pairCfg.enabled() {
-						// A remote person is waiting: open a new socket now,
-						// not after the rest of the 5-minute wait.
-						pairCfg.qr.remove()
-						cancel()
-					}
-					break
-				}
-			}
-
-			// Wait for connection with timeout
-			select {
-			case <-connected:
-				fmt.Println("\nSuccessfully connected and authenticated!")
-				goto connectionSuccess
-			case <-ctx.Done():
-				logger.Errorf("Timeout waiting for QR code scan (attempt %d)", attempt)
-				client.Disconnect()
-				if attempt == maxRetries {
-					return
-				}
-				time.Sleep(10 * time.Second)
-				continue
-			}
-		} else {
-			// Already logged in, just connect
-			connErr = client.Connect()
-			if connErr != nil {
-				logger.Errorf("Failed to connect (attempt %d): %v", attempt, connErr)
-				if attempt == maxRetries {
-					return
-				}
-				time.Sleep(5 * time.Second)
-				continue
-			}
-			connected <- true
 			break
 		}
 	}
 
-connectionSuccess:
 	if pairCfg.enabled() {
 		signal.Stop(earlySig)
 		close(pairingDone)

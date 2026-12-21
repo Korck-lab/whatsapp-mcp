@@ -29,6 +29,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -150,6 +151,12 @@ func newPairingMux(target pairTarget, port int, token string, phoneEnabled bool)
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		code, err := target.pairPhone(ctx, phone)
+		if errors.Is(err, errSocketNotLive) {
+			// VBM-046: no login socket came up in time. Nothing was asked
+			// of WhatsApp, so the caller may simply try again.
+			http.Error(w, "pairing code request failed: "+errSocketNotLive.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil {
 			// The error names the failure, never the code: there is none.
 			http.Error(w, "pairing code request failed: "+err.Error(), http.StatusBadGateway)
@@ -201,8 +208,16 @@ func pairingConfigFromEnv() (pairingConfig, error) {
 	return cfg, nil
 }
 
-// clientPairTarget adapts the whatsmeow client to pairTarget.
-type clientPairTarget struct{ c *whatsmeow.Client }
+// clientPairTarget adapts the whatsmeow client to pairTarget. loop is the
+// pairing loop that owns the login socket; nil once paired.
+type clientPairTarget struct {
+	c    *whatsmeow.Client
+	loop *pairingLoop
+}
+
+// pairPhoneLiveWait is the part of the request's time spent waiting for a
+// live, fresh login socket before the code is asked.
+const pairPhoneLiveWait = 20 * time.Second
 
 func (t clientPairTarget) pairedJID() (string, bool) {
 	if t.c == nil || t.c.Store == nil || t.c.Store.ID == nil {
@@ -215,7 +230,19 @@ func (t clientPairTarget) unlink(ctx context.Context) error {
 	return t.c.Logout(ctx)
 }
 
+// pairPhone asks for the code only on a live login socket (VBM-046): PairPhone
+// on a closed socket can never pair.
 func (t clientPairTarget) pairPhone(ctx context.Context, phone string) (string, error) {
+	if t.loop != nil {
+		wctx, cancel := context.WithTimeout(ctx, pairPhoneLiveWait)
+		err := t.loop.ensureFresh(wctx)
+		cancel()
+		if err != nil {
+			return "", err
+		}
+	} else if !t.c.IsConnected() {
+		return "", errSocketNotLive
+	}
 	return t.c.PairPhone(ctx, phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 }
 

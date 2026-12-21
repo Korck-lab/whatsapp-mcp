@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -275,5 +276,21 @@ func TestPairUnlinkOnlyPost(t *testing.T) {
 	rec := serve(pairingHandler(f, false), pairRequest(http.MethodGet, "/api/pair-unlink", ""))
 	if rec.Code != http.StatusMethodNotAllowed || f.unlinked != 0 {
 		t.Fatalf("status = %d, want 405 and no unlink", rec.Code)
+	}
+}
+
+// VBM-046: a phone code needs a live login socket. When none comes up in
+// time, the caller gets 503 and a clear reason, and no code.
+func TestPairPhoneWithNoLiveSocketAnswers503(t *testing.T) {
+	f := &fakePairTarget{err: fmt.Errorf("ensure: %w", errSocketNotLive)}
+	rec := serve(pairingHandler(f, true), pairRequest(http.MethodPost, "/api/pair-phone", `{"phone":"5511900001234"}`))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "no live WhatsApp socket") {
+		t.Fatalf("body = %q, want the reason", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "code\"") {
+		t.Fatalf("body = %q carries a code field", rec.Body.String())
 	}
 }
