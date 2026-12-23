@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -18,7 +19,8 @@ import (
 // filtered: the protocol needs them to decrypt and to resolve a lid.
 
 // wrapDeviceStore puts the filter in front of the device store's name
-// writes. A nil filter leaves the store as it is.
+// writes, and in front of its container, so that the filter outlives the
+// pairing (filteringContainer). A nil filter leaves the store as it is.
 func (f *customerFilter) wrapDeviceStore(dev *store.Device) {
 	if f == nil || dev == nil {
 		return
@@ -33,6 +35,28 @@ func (f *customerFilter) wrapDeviceStore(dev *store.Device) {
 	if dev.PrivacyTokens != nil {
 		dev.PrivacyTokens = &filteredPrivacyTokens{PrivacyTokenStore: dev.PrivacyTokens, f: f, dev: dev}
 	}
+	if dev.Container != nil {
+		dev.Container = &filteringContainer{DeviceContainer: dev.Container, f: f}
+	}
+}
+
+// filteringContainer keeps the filter on a device through its pairing. The
+// first save of a new device makes the library install its own stores, and its
+// own container, over the filtered ones (sqlstore initializeDevice). Without
+// this, the process that pairs writes every contact of the first sync
+// unfiltered until its next start.
+type filteringContainer struct {
+	store.DeviceContainer
+	f *customerFilter
+}
+
+func (c *filteringContainer) PutDevice(ctx context.Context, dev *store.Device) error {
+	fresh := !dev.Initialized
+	err := c.DeviceContainer.PutDevice(ctx, dev)
+	if fresh && dev.Initialized { // also when the save failed: the stores are in place
+		c.f.wrapDeviceStore(dev)
+	}
+	return err
 }
 
 // admitUser says whether data keyed by one user (or chat) may be written. It
@@ -196,4 +220,26 @@ func (p *filteredPrivacyTokens) PutPrivacyTokens(ctx context.Context, tokens ...
 		return nil
 	}
 	return p.PrivacyTokenStore.PutPrivacyTokens(ctx, kept...)
+}
+
+// filteredDevices is where the bridge gets a device from: every device it
+// gives, the stored one or a new one, has the filter on.
+type filteredDevices struct {
+	container *sqlstore.Container
+	f         *customerFilter
+}
+
+func (d filteredDevices) first(ctx context.Context) (*store.Device, error) {
+	dev, err := d.container.GetFirstDevice(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d.f.wrapDeviceStore(dev)
+	return dev, nil
+}
+
+func (d filteredDevices) fresh() *store.Device {
+	dev := d.container.NewDevice()
+	d.f.wrapDeviceStore(dev)
+	return dev
 }

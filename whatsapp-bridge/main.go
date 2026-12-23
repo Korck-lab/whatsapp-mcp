@@ -2784,12 +2784,28 @@ func main() {
 		return
 	}
 
+	// The Customer filter (customer_filter.go), OFF unless
+	// WHATSAPP_CUSTOMER_FILTER=1. On, it fails closed: no filter, no start.
+	// It is set before the first device is read, and every device comes from
+	// filteredDevices, so no event and no device-store write reaches the store
+	// without it, in the process that pairs too.
+	cf, cfErr := customerFilterFromEnv()
+	if cfErr != nil {
+		logger.Errorf("%v", cfErr)
+		return
+	}
+	if cf != nil {
+		activeCustomerFilter = cf
+		logger.Infof("Customer filter on: only direct chats whose number also has a chat in the corporate store are kept")
+	}
+	devices := filteredDevices{container: container, f: cf}
+
 	// Get device store - This contains session information
-	deviceStore, err := container.GetFirstDevice(context.Background())
+	deviceStore, err := devices.first(context.Background())
 	if err != nil {
 		if err == sql.ErrNoRows {
 			// No device exists, create one
-			deviceStore = container.NewDevice()
+			deviceStore = devices.fresh()
 			logger.Infof("Created new device")
 		} else {
 			logger.Errorf("Failed to get device: %v", err)
@@ -2836,20 +2852,6 @@ func main() {
 		logger.Infof("Linked-device name set to %q (WHATSAPP_DEVICE_NAME)", deviceName)
 	}
 
-	// The Customer filter (customer_filter.go), OFF unless
-	// WHATSAPP_CUSTOMER_FILTER=1. On, it fails closed: no filter, no start.
-	// It is set before the client exists, so no event and no device-store
-	// write reaches the store without it.
-	cf, cfErr := customerFilterFromEnv()
-	if cfErr != nil {
-		logger.Errorf("%v", cfErr)
-		return
-	}
-	if cf != nil {
-		activeCustomerFilter = cf
-		cf.wrapDeviceStore(deviceStore)
-		logger.Infof("Customer filter on: only direct chats whose number also has a chat in the corporate store are kept")
-	}
 	readOnly, roErr := readOnlyFromEnv()
 	if roErr != nil {
 		logger.Errorf("%v", roErr)
