@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,12 +20,13 @@ import (
 // is the library's own; the accounts are invented and nothing speaks to
 // WhatsApp.
 
-// filteredTables are the four tables the Customer filter covers.
-var filteredTables = []string{
-	"whatsmeow_contacts",
-	"whatsmeow_chat_settings",
-	"whatsmeow_message_secrets",
-	"whatsmeow_privacy_tokens",
+// filteredTables are the four tables the Customer filter covers, each with
+// the column the filter's rule reads.
+var filteredTables = []struct{ name, key string }{
+	{"whatsmeow_contacts", "their_jid"},
+	{"whatsmeow_chat_settings", "chat_jid"},
+	{"whatsmeow_message_secrets", "chat_jid"},
+	{"whatsmeow_privacy_tokens", "their_jid"},
 }
 
 func openLibraryDB(t *testing.T, path string) *sqlstore.Container {
@@ -83,18 +86,14 @@ func wantOnlyTheCustomer(t *testing.T, path string, dev *store.Device) {
 	}
 	defer func() { _ = db.Close() }()
 	for _, table := range filteredTables {
-		key := "their_jid"
-		if table == "whatsmeow_chat_settings" || table == "whatsmeow_message_secrets" {
-			key = "chat_jid"
-		}
 		var inside, all int
-		err := db.QueryRow(`SELECT COUNT(CASE WHEN `+key+` = ? THEN 1 END), COUNT(*) FROM `+table+` WHERE our_jid IN (?, ?)`,
+		err := db.QueryRow(`SELECT COUNT(CASE WHEN `+table.key+` = ? THEN 1 END), COUNT(*) FROM `+table.name+` WHERE our_jid IN (?, ?)`,
 			cfCustomer.String(), dev.ID.String(), dev.ID.ToNonAD().String()).Scan(&inside, &all)
 		if err != nil {
-			t.Fatalf("count %s: %v", table, err)
+			t.Fatalf("count %s: %v", table.name, err)
 		}
 		if inside != 1 || all != 1 {
-			t.Errorf("%s holds %d rows, %d of the customer; want 1 and 1", table, all, inside)
+			t.Errorf("%s holds %d rows, %d of the customer; want 1 and 1", table.name, all, inside)
 		}
 	}
 }
@@ -178,11 +177,70 @@ func TestCustomerFilterOff_PairingStoresEveryRow(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	for _, table := range filteredTables {
 		var n int
-		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table.name).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n != 2 {
-			t.Errorf("%s holds %d rows, want 2", table, n)
+			t.Errorf("%s holds %d rows, want 2", table.name, n)
+		}
+	}
+}
+
+// The rule for a row of the library's database, from the cases that the
+// project's outside-count.sh is tested with too: the count and the filter
+// cannot drift apart.
+func TestAdmitUser_SharedCases(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "filter_rule_cases.tsv"))
+	if err != nil {
+		t.Fatalf("shared cases: %v", err)
+	}
+	given := map[string][]string{}
+	lids := map[types.JID]types.JID{}
+	type ruleCase struct {
+		line int
+		keep bool
+		jid  string
+	}
+	var cases []ruleCase
+	for i, line := range strings.Split(string(data), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		switch f[0] {
+		case "keep", "refuse":
+			cases = append(cases, ruleCase{i + 1, f[0] == "keep", f[1]})
+		case "lid":
+			lids[types.NewJID(f[1], types.HiddenUserServer)] = types.NewJID(f[2], types.DefaultUserServer)
+		case "own", "corporate", "allow", "ignore", "dropped":
+			given[f[0]] = append(given[f[0]], f[1])
+		default:
+			t.Fatalf("shared cases line %d: unknown kind", i+1)
+		}
+	}
+	if len(cases) < 10 {
+		t.Fatalf("shared cases: %d cases, want at least 10", len(cases))
+	}
+	dir := t.TempDir()
+	for name, lines := range map[string][]string{"allow.txt": given["allow"], "ignore.txt": given["ignore"]} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := withCustomerFilterState(t, newCorporateStore(t, given["corporate"]...), dir)
+	for _, k := range given["dropped"] {
+		f.drop(k)
+	}
+	own := types.NewJID(given["own"][0], types.DefaultUserServer)
+	dev := &store.Device{ID: &own, LIDs: &mockLIDStore{pnByLID: lids}}
+
+	for _, c := range cases {
+		jid, err := types.ParseJID(c.jid)
+		if err != nil {
+			t.Fatalf("shared cases line %d: %v", c.line, err)
+		}
+		if got := f.admitUser(dev, jid); got != c.keep {
+			t.Errorf("shared cases line %d: kept = %v, want %v", c.line, got, c.keep)
 		}
 	}
 }

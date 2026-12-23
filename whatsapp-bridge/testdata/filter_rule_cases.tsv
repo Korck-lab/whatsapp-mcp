@@ -1,0 +1,52 @@
+# The Customer filter's rule for a row of the library's database, shared by two
+# tests:
+#   whatsapp-bridge customer_filter_pairing_test.go, TestAdmitUser_SharedCases
+#   visie-brasil wa/personal/test_outside_count.py (outside_count.py counts the
+#   rows this rule refuses)
+# First the state the rule reads, then the cases: keep|refuse<TAB><key of the row>.
+# Every number is invented: area code 00 does not exist in Brazil.
+#
+# State: own number; corporate chats; lines of the allow-list and the ignore
+# file; keys of the dropped list; lid to number.
+own	5500987650009
+corporate	550087650001@s.whatsapp.net
+corporate	5500987650004@s.whatsapp.net
+corporate	5500987650005@s.whatsapp.net
+corporate	5500987650006@s.whatsapp.net
+corporate	5500987650009@s.whatsapp.net
+corporate	120000000000000001@g.us
+allow	+5500987650003  # invented
+allow	5500987650007
+allow	5500987650008
+ignore	5500987650004@s.whatsapp.net
+ignore	550087650007
+dropped	pn:5500987650005
+dropped	lid:900000000000006
+dropped	pn:5500987650008
+lid	900000000000001	550087650001
+lid	900000000000002	5500987650002
+lid	900000000000006	5500987650006
+# A corporate counterpart, in either form of the number, with a device, or by its lid.
+keep	5500987650001@s.whatsapp.net
+keep	550087650001@s.whatsapp.net
+keep	5500987650001:3@s.whatsapp.net
+keep	900000000000001@lid
+# On the allow-list, also when dropped before.
+keep	5500987650003@s.whatsapp.net
+keep	5500987650008@s.whatsapp.net
+# No counterpart, by number, by lid, and by a lid that does not resolve.
+refuse	5500987650002@s.whatsapp.net
+refuse	900000000000002@lid
+refuse	900000000000007@lid
+# "ignorar" wins over a corporate chat and over the allow-list.
+refuse	5500987650004@s.whatsapp.net
+refuse	5500987650007@s.whatsapp.net
+# Dropped once, by number and by lid; the lid drop does not reach the number.
+refuse	5500987650005@s.whatsapp.net
+refuse	900000000000006@lid
+keep	5500987650006@s.whatsapp.net
+# The account's own number, a group, a broadcast, a key that is no number.
+refuse	5500987650009@s.whatsapp.net
+refuse	120000000000000001@g.us
+refuse	status@broadcast
+refuse	invented@s.whatsapp.net
